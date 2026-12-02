@@ -189,6 +189,12 @@ class T:
         app = self.app
         app.add_path(path)
         j = app.JOBS[-1]
+        # files with no duration in the header are measured in the background ("probing"), like in the app:
+        # the worker only takes jobs that are ready, so wait for that here too
+        for _ in range(1200):
+            if j["status"] != "probing":
+                break
+            time.sleep(0.1)
         j["status"] = "running"
         app.do_full(j, self.settings(**kw))
         return j
