@@ -98,7 +98,8 @@ for tag, want in (("v9.9.9');alert(1);//", ""), ("v9.9.9", "9.9.9")):
 app._http_get = orig_get
 check("4b the 'Later' button does not put the tag into inline JS", "fw_upd_skip','${" not in app.HTML)
 
-# 5. a double click on "Install update" starts one download
+# 5. a double click on "Install update" starts one download. The checks before the download are made slow on purpose
+#    (as on a busy PC): the second click arrives while the first one has not started downloading yet.
 calls = []
 
 
@@ -108,8 +109,13 @@ def slow_get(url, timeout=15):
     raise OSError("no network in the test")
 
 
+def slow_kind():
+    time.sleep(0.5)
+    return "installer"
+
+
 orig_kind = app.install_kind
-app.install_kind = lambda: "installer"
+app.install_kind = slow_kind
 app._http_get = slow_get
 app.UPDATE.update(state="", setup="https://github.com/remrem23/framewring/releases/download/v9/F-setup.exe",
                   sums="https://github.com/remrem23/framewring/releases/download/v9/SHA256SUMS.txt")

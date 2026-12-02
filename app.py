@@ -6,6 +6,7 @@ A wrapper around FFmpeg. Works only on your computer, files never leave it.
 Requirements: Python 3.8+ and FFmpeg (in PATH or in an ffmpeg folder next to the script).
 """
 import ctypes
+import errno
 import json
 import os
 import re
@@ -791,24 +792,71 @@ def _own_result(src, out):
         ss, so = src_sig(str(src)), src_sig(str(out))
     except OSError:
         return None
-    ks, ko = _norm(src), _norm(out)
+    key = (_norm(src), _norm(out))
     with LOCK:
-        for h in reversed(HISTORY["items"]):
-            if h.get("imported") or h.get("replaced"):
-                continue
-            if _norm(h.get("src") or "") == ks and _norm(h.get("out") or "") == ko and \
-                    h.get("src_sig") == ss and h.get("out_sig") == so:
+        for h in reversed(_hist_index().get(key, ())):
+            if not h.get("imported") and not h.get("replaced") and _sigs_match(h, ss, so):
                 return dict(h)
     return None
+
+
+def _sigs_match(h, ss, so):
+    """Whether entry h describes the source and result whose current fingerprints are ss and so."""
+    hs, ho = h.get("src_sig"), h.get("out_sig")
+    if hs is None and ho is None:
+        # an entry of 0.9.2 or older has no fingerprints: the paths (already matched) and both sizes must match
+        return isinstance(h.get("size"), int) and isinstance(h.get("out_size"), int) and \
+            h["size"] == ss[0] and h["out_size"] == so[0]
+    if not (isinstance(hs, list) and isinstance(ho, list) and len(hs) == 2 and len(ho) == 2):
+        return False
+    if hs == ss and ho == so:
+        return True
+    # FAT32/exFAT keep local time: after a daylight saving change Windows shows both files exactly one hour off.
+    # Same sizes and the same +-1 h shift of BOTH files is still the same pair.
+    d = ss[1] - hs[1]
+    return hs[0] == ss[0] and ho[0] == so[0] and abs(d) == 3600 and so[1] - ho[1] == d
+
+
+_HIST_IDX = {"key": None, "idx": {}}
+
+
+def _hist_index():
+    """(norm src, norm out) -> history entries (oldest first). Rebuilt when the history changes, so looking up a
+    candidate result name (also from the parallel scan threads) does not walk the whole history. Call under LOCK.
+    The entries are the live dicts: changes of their fields are seen without a rebuild."""
+    items = HISTORY["items"]
+    k = (id(items), len(items), HISTORY["ver"])
+    if _HIST_IDX["key"] != k:
+        idx = {}
+        for h in items:
+            if isinstance(h, dict) and isinstance(h.get("src"), str) and isinstance(h.get("out"), str):
+                idx.setdefault((_norm(h["src"]), _norm(h["out"])), []).append(h)
+        _HIST_IDX.update(key=k, idx=idx)
+    return _HIST_IDX["idx"]
 
 
 def _move_new(a, b):
     """Rename a -> b only if b does not exist (FileExistsError otherwise): never overwrites anything."""
     if IS_WIN:
         os.rename(str(a), str(b))  # Windows: rename fails if the target exists
-    else:
+        return
+    try:
         os.link(str(a), str(b))  # fails if the target exists (POSIX rename would overwrite)
-        os.unlink(str(a))
+    except FileExistsError:
+        raise
+    except OSError as e:
+        # vfat/exFAT, SMB and many FUSE file systems have no hard links: check, then a plain rename
+        # (a file appearing in the instant between the two is the only, tiny, gap)
+        if e.errno not in _NO_LINK:
+            raise
+        if os.path.lexists(str(b)):
+            raise FileExistsError(errno.EEXIST, "File exists", str(b))
+        os.rename(str(a), str(b))
+        return
+    os.unlink(str(a))
+
+
+_NO_LINK = {getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS") if hasattr(errno, n)}
 
 
 def audio_args(job, s):
@@ -2593,6 +2641,7 @@ def load_history():
     if items is not None:
         HISTORY["items"] = [x for x in items if isinstance(x, dict) and isinstance(x.get("src"), str)
                             and isinstance(x.get("out"), str) and x.get("src") and x.get("out")]
+        HISTORY["ver"] += 1
         if from_bak:  # the main file is missing or corrupted - put it back at once
             try:
                 save_history()

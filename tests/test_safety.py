@@ -277,4 +277,79 @@ compress(m2, outdir=my_out)
 r = run_replace(m2)
 check("M2 an output folder chosen by the user is kept even if it is called 'compressed'", r["state"] == "done"
       and os.path.isdir(my_out), r)
+
+# ---------------------------------------------------------------- R2: history entries of 0.9.2 and older ----
+# They have no fingerprints: a result is ours if the paths and both sizes (size, out_size) match.
+for tag, tamper in (("a", False), ("b", True)):
+    p = mk("r2%s.mp4" % tag)
+    j1 = compress(p)
+    h = entry(p)
+    for k in ("src_sig", "out_sig", "out_hash"):
+        h.pop(k, None)
+    app.HISTORY["ver"] += 1
+    if tamper:
+        with open(j1["out_path"], "ab") as f:
+            f.write(b"\0" * 10)
+    j2 = compress(p, skip=True)
+    if not tamper:
+        check("R2a old entry without fingerprints, sizes match -> our result (skipped)", j2["status"] == "skipped"
+              and norm(j2["out_path"]) == norm(j1["out_path"]), (j2["status"], j2["out_path"]))
+    else:
+        check("R2b old entry without fingerprints, result size differs -> not ours", j2["status"] == "done"
+              and norm(j2["out_path"]) != norm(j1["out_path"]), (j2["status"], j2["out_path"]))
+
+# ---------------------------------------------------------------- R3: FAT32 + daylight saving time ----
+# Windows shows FAT times shifted by exactly one hour after a DST change: both fingerprints move together.
+for tag, ds, do, want in (("a", 3600, 3600, True), ("b", -3600, -3600, True), ("c", 3600, 0, False),
+                          ("d", 3600, 7200, False)):
+    p = mk("r3%s.mp4" % tag)
+    j1 = compress(p)
+    for f, dt in ((p, ds), (j1["out_path"], do)):
+        st = os.stat(f)
+        os.utime(f, (st.st_atime, st.st_mtime + dt))
+    j2 = compress(p, skip=True)
+    ours = j2["status"] == "skipped" and norm(j2["out_path"]) == norm(j1["out_path"])
+    check("R3%s times shifted by source %+d s, result %+d s -> %s" % (tag, ds, do, "ours" if want else "not ours"),
+          ours == want, (j2["status"], j2["out_path"]))
+
+# ---------------------------------------------------------------- R1: rename without overwrite on POSIX ----
+# vfat/exFAT/SMB/FUSE refuse hard links: _move_new must fall back to a plain rename when the target is free.
+import errno  # noqa: E402
+
+R1 = os.path.join(V, "r1")
+os.makedirs(R1)
+ra, rb = os.path.join(R1, "a.part.mp4"), os.path.join(R1, "a.mp4")
+orig_link, orig_win = os.link, app.IS_WIN
+
+
+def no_link(*a, **kw):
+    raise OSError(errno.EPERM, "Operation not permitted")
+
+
+app.IS_WIN = False
+try:
+    os.link = no_link
+    open(ra, "wb").write(b"NEW")
+    app._move_new(ra, rb)
+    check("R1a no hard links, target free -> renamed", not os.path.exists(ra) and data(rb) == b"NEW")
+    open(ra, "wb").write(b"NEW2")
+    try:
+        app._move_new(ra, rb)
+        res = "moved"
+    except FileExistsError:
+        res = "FileExistsError"
+    check("R1b no hard links, target exists -> FileExistsError, nothing overwritten", res == "FileExistsError"
+          and data(rb) == b"NEW" and data(ra) == b"NEW2", res)
+    os.link = lambda *a, **kw: (_ for _ in ()).throw(OSError(errno.EIO, "I/O error"))
+    try:
+        app._move_new(ra, os.path.join(R1, "c.mp4"))
+        res = "moved"
+    except OSError as e:
+        res = e.errno
+    check("R1c another error is not hidden", res == errno.EIO and data(ra) == b"NEW2", res)
+    os.link = orig_link
+    app._move_new(ra, os.path.join(R1, "d.mp4"))
+    check("R1d with hard links: moved", not os.path.exists(ra) and data(os.path.join(R1, "d.mp4")) == b"NEW2")
+finally:
+    os.link, app.IS_WIN = orig_link, orig_win
 t.finish()
