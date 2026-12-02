@@ -481,7 +481,7 @@ def probe(path):
     fmt = d.get("format", {})
     info = {"duration": float(fmt.get("duration") or 0), "bitrate": int(fmt.get("bit_rate") or 0),
             "vcodec": "", "width": 0, "height": 0, "fps": 0, "vbitrate": 0, "audio": [], "subs": [],
-            "interlaced": False}
+            "interlaced": False, "pix_fmt": "", "color_trc": "", "pv": PROBE_VER}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and not info["vcodec"] and s.get("disposition", {}).get("attached_pic", 0) == 0:
             info["vcodec"] = s.get("codec_name", "")
@@ -492,6 +492,7 @@ def probe(path):
             except Exception:
                 pass
             info["vbitrate"] = int(s.get("bit_rate") or 0)
+            info["pix_fmt"], info["color_trc"] = s.get("pix_fmt") or "", s.get("color_transfer") or ""
             # AVCHD cameras (.mts), TV recordings: 1080i. Without deinterlacing the result keeps "combing"
             info["interlaced"] = s.get("field_order") in ("tt", "bb", "tb", "bt")
             if not info["duration"]:
@@ -503,7 +504,76 @@ def probe(path):
                                   "rate": int(s.get("sample_rate") or 0), "bitrate": int(s.get("bit_rate") or 0)})
     if not info["vcodec"]:
         raise UserError("err.no_video")
+    # No duration in the header: a browser recording (MediaRecorder WebM is written as a stream). Joined TS
+    # (copy /b a.ts + b.ts): timestamps start over, and the "duration" from the header covers only the last piece.
+    # Both are measured by a pass over the packets (probe_cached), otherwise the forecast and progress are wrong.
+    info["dur_check"] = info["duration"] <= 0 or ("mpegts" in (fmt.get("format_name") or "") and _ts_joined(path))
     return info
+
+
+def _ts_joined(path, samples=16, chunk=256 * 1024):
+    """Do the video timestamps of a TS/M2TS go out of order (pieces joined one after another)? Reads only
+    16 x 256 KB, so a large m2ts is not read whole when it is added. True also when it could not be checked."""
+    try:
+        size = os.path.getsize(path)
+        pts = []
+        with open(path, "rb") as f:
+            for i in range(samples):
+                pos = max(0, size - chunk) * i // (samples - 1)
+                f.seek(pos)
+                v = _ts_first_pts(f.read(chunk))
+                if v is not None:
+                    pts.append((pos, v))
+    except OSError:
+        return True
+    if len(pts) < samples // 2:
+        return True
+    steps = []
+    for (_, a), (_, b) in zip(pts, pts[1:]):
+        d = b - a
+        if d < -2 ** 32:  # the 33-bit counter wrapped around: the time went on
+            d += 2 ** 33
+        if d < -90000:  # back by more than a second: timestamps start over
+            return True
+        steps.append(d)
+    med = sorted(steps)[len(steps) // 2]
+    # A jump forward between two neighbouring places: pieces recorded at different times. Only a jump of half an
+    # hour and more, far above the usual step: in a VBR file a long still scene takes few bytes, so one step
+    # between samples can legitimately cover minutes (a bitrate ratio alone gave false alarms there).
+    return any(d > max(med * 8, 1800 * 90000) for d in steps)
+
+
+def _ts_first_pts(buf):
+    """PTS (in 1/90000 s) of the first video PES in a piece of TS (188-byte packets) or M2TS (192)."""
+    for ps in (188, 192):
+        for k in range(ps):
+            if all(k + n * ps < len(buf) and buf[k + n * ps] == 0x47 for n in range(8)):
+                break
+        else:
+            continue
+        for o in range(k, len(buf) - ps, ps):
+            b = buf[o:o + 188]
+            if b[0] != 0x47 or not b[1] & 0x40:
+                continue
+            afc = (b[3] >> 4) & 3
+            h = 4 + (1 + b[4] if afc & 2 else 0)
+            pl = b[h:]
+            if afc & 1 and len(pl) >= 14 and pl[:3] == b"\0\0\1" and (0xE0 <= pl[3] <= 0xEF or pl[3] == 0xFD) \
+                    and pl[7] & 0x80:
+                return (((pl[9] >> 1) & 7) << 30) | (pl[10] << 22) | ((pl[11] >> 1) << 15) | (pl[12] << 7) | (pl[13] >> 1)
+        return None
+    return None
+
+
+def measure_duration(path, timeout=900):
+    """Real duration by a pass over the video packets without decoding (disk speed). 0 if it did not work."""
+    try:
+        r = run_quiet([FFMPEG, "-hide_banner", "-nostdin", "-v", "error", "-i", path, "-map", "0:V:0", "-c", "copy",
+                       "-f", "null", "-", "-progress", "pipe:1", "-stats_period", "5"], timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return 0.0
+    us = re.findall(r"^out_time_us=(\d+)", r.stdout or "", re.M)
+    return int(us[-1]) / 1e6 if us and r.returncode == 0 else 0.0
 
 
 # ----------------------------------------------------------------- State ----
@@ -708,9 +778,14 @@ def add_path(p):
             busy.add(_norm(f))
             new.append(job)
 
-    def do_probe(job):
+    def do_probe(job, measure=False):
         try:
-            info = probe_cached(job["path"])
+            info = probe_cached(job["path"], measure=measure)
+            if info.get("dur_check") and not measure:
+                # the duration has to be measured by a full pass (up to minutes on a large file): in the background,
+                # the job stays "probing" and cannot be started until then
+                threading.Thread(target=do_probe, args=(job, True), daemon=True).start()
+                return
             with LOCK:
                 job["info"] = info
                 if job["status"] == "probing":
@@ -859,13 +934,33 @@ def _move_new(a, b):
 _NO_LINK = {getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS") if hasattr(errno, n)}
 
 
+def aac_kbps(channels):
+    """AAC bitrate for a track: stereo (and mono) 192k as before, multichannel ~64k per channel, at most 512k."""
+    ch = min(channels or 2, 8)
+    return 192 if ch <= 2 else min(512, 64 * ch)
+
+
+def downmixed(job, s):
+    """Audio tracks that are cut down to 8 channels: [(track number from 1, channels in the original)]."""
+    if audio_args(job, s) == ["-c:a", "copy"]:
+        return []
+    return [(i + 1, t["channels"]) for i, t in enumerate((job["info"] or {}).get("audio", []))
+            if (t.get("channels") or 0) > 8]
+
+
 def audio_args(job, s):
-    if s.get("audio") == "aac":
+    tracks = (job["info"] or {}).get("audio", [])
+    codecs = {a["codec"] for a in tracks}
+    if s.get("audio") != "aac" and (not codecs or codecs <= COPYABLE_AUDIO):
+        return ["-c:a", "copy"]
+    if not tracks:
         return ["-c:a", "aac", "-b:a", "192k"]
-    codecs = {a["codec"] for a in (job["info"] or {}).get("audio", [])}
-    if codecs and not codecs <= COPYABLE_AUDIO:
-        return ["-c:a", "aac", "-b:a", "192k"]
-    return ["-c:a", "copy"]
+    a = ["-c:a", "aac"]
+    for i, t in enumerate(tracks):
+        if (t.get("channels") or 0) > 8:  # the AAC encoder takes at most 8 channels (7.1): downmix
+            a += ["-ac:a:%d" % i, "8"]
+        a += ["-b:a:%d" % i, "%dk" % aac_kbps(t.get("channels"))]
+    return a
 
 
 # --------------------------------------------------------------- Scanner ----
@@ -894,15 +989,26 @@ SCAN = {"running": False, "cancel": False, "phase": "", "dirs": 0, "cur": "", "c
         "results": [], "ver": 0, "error": "", "finished": False, "skipped_cloud": 0, "method": [], "t0": 0,
         "took": 0, "ev_missing": False}
 PROBE_CACHE = {}
+PROBE_VER = 2  # entries of older versions (without pix_fmt / duration check) are probed again
 
 
-def probe_cached(path):
+def probe_cached(path, measure=False):
+    """measure=True (a file added to the list): a missing or doubtful duration is measured by a full pass
+    over the packets; the result is cached. The disk search does not measure."""
     st = os.stat(path)
     key = _norm(path)
     c = PROBE_CACHE.get(key)
-    if c and c[0] == (st.st_size, st.st_mtime):
-        return c[1]
-    info = probe(path)
+    if c and c[0] == (st.st_size, st.st_mtime) and c[1].get("pv") == PROBE_VER:
+        info = c[1]
+    else:
+        info = probe(path)
+    if measure and info.get("dur_check"):
+        d = measure_duration(path)
+        if d > 0:  # a failure is not remembered: the next time it is measured again
+            info = dict(info, dur_check=False)
+            if not info["bitrate"] or abs(d - info["duration"]) > d * 0.02:  # the header bitrate came from the wrong duration
+                info["bitrate"] = int(st.st_size * 8 / d)
+            info["duration"] = d
     PROBE_CACHE[key] = ((st.st_size, st.st_mtime), info)
     return info
 
@@ -965,8 +1071,8 @@ def estimate(info, size):
     fps = min(max(info.get("fps") or 30, 1), 120)
     total_br = info.get("bitrate") or size * 8 / dur
     audio_src = sum(a.get("bitrate") or 160000 for a in info.get("audio", []))
-    audio_out = sum((a.get("bitrate") or 160000) if a.get("codec") in COPYABLE_AUDIO else 192000
-                    for a in info.get("audio", []))
+    audio_out = sum((a.get("bitrate") or 160000) if a.get("codec") in COPYABLE_AUDIO
+                    else aac_kbps(a.get("channels")) * 1000 for a in info.get("audio", []))
     v_src = info.get("vbitrate") or max(total_br - audio_src, total_br * 0.5)
     # ~3 Mbit/s for 1080p30, grows slower than the number of pixels per second
     target = 3.0e6 * (w * h * fps / (1920 * 1080 * 30.0)) ** 0.75
@@ -1338,7 +1444,7 @@ def _scan_one(item):
         return
     try:
         size = os.stat(path).st_size  # the Everything index may lag behind: the file was rewritten or deleted
-        info = probe_cached(path)
+        info = probe_cached(path, measure=False)
     except Exception:
         SCAN["probed"] += 1
         return
@@ -1545,6 +1651,8 @@ def run_ffmpeg(args, job, total, phase, s):
             except Exception:
                 pass
         t0 = time.time()
+        # Duration unknown (it could not be measured): progress by the bytes ffmpeg has read from the original
+        src_bytes = (job.get("size") or 0) if total <= 0 else 0
         for line in p.stdout:
             last[0] = time.time()
             k, _, v = line.strip().partition("=")
@@ -1559,6 +1667,13 @@ def run_ffmpeg(args, job, total, phase, s):
                         sp = job["speed"] or (done / job["elapsed"] if job["elapsed"] > 1 else 0)
                         if sp > 0:
                             job["eta"] = max(0.0, (total - done) / sp)
+                    elif src_bytes:
+                        io = proc_io(p)
+                        if io and io[0] > 0:
+                            rd = min(io[0], src_bytes)
+                            job["pct"] = min(99.0, rd * 100.0 / src_bytes)
+                            if job["elapsed"] > 1:
+                                job["eta"] = max(0.0, (src_bytes - rd) / (rd / job["elapsed"]))
                 elif k == "fps":
                     try:
                         job["fps"] = float(v)
@@ -1600,6 +1715,21 @@ def run_ffmpeg(args, job, total, phase, s):
 
 
 TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+RGB_PIX = ("rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "x2rgb", "x2bgr", "pal8")
+HDR_TRC = {"smpte2084", "arib-std-b67"}
+
+
+def is_rgb(info):
+    """RGB source (qtrle, PNG, UtVideo/FFV1 RGB, some screen recordings). Without an explicit matrix the conversion
+    to YUV uses BT.601 and the result has no colour tags: players show it as BT.709 and the colours shift."""
+    return (info.get("pix_fmt") or "").startswith(RGB_PIX) and info.get("color_trc") not in HDR_TRC
+
+
+def color_args(info):
+    """Colour tags of the result for an RGB source (the conversion itself is in vfilters)."""
+    if not is_rgb(info):
+        return []  # YUV sources (also HDR10 / HLG, full-range yuvj) keep their own tags, as before
+    return ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
 
 
 def vfilters(info):
@@ -1610,6 +1740,9 @@ def vfilters(info):
     # yuv420 needs even dimensions: 1366x767 and the like would otherwise fail in the encoder
     if (info.get("width") or 0) % 2 or (info.get("height") or 0) % 2:
         f.append("crop=trunc(iw/2)*2:trunc(ih/2)*2")
+    if is_rgb(info):  # FFmpeg 8 takes primaries/transfer for the result from the frames: setparams
+        f.append("scale=out_color_matrix=bt709:out_range=tv,"
+                 "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv")
     return f
 
 
@@ -1636,12 +1769,16 @@ def encode(job, s, src, dst, total, phase, extra, subs=False):
         vf = vfilters(info)
         args = pre + ["-i", src, "-map", "0:V:0", "-map", "0:a?"] + (sub_args(info) if subs else []) + \
             (["-vf", ",".join(vf)] if vf else []) + \
-            video_args(s["preset"], s["quality"], s["speed"], lp) + ["-fps_mode", "passthrough"] + \
+            video_args(s["preset"], s["quality"], s["speed"], lp) + color_args(info) + ["-fps_mode", "passthrough"] + \
             audio_args(job, s) + extra + \
             ["-progress", "pipe:1", "-nostats", dst]
         t0 = time.time()
         ok, err, _ = run_ffmpeg(args, job, total, phase, s)
         took = time.time() - t0
+        if ok:
+            for n, ch in downmixed(job, s):  # 5.1.4, 7.1.4, 16 channels...: the height/extra channels do not survive
+                with LOCK:
+                    add_note(job, M("note.downmix", n=n, ch=ch))
         if ok or err == "cancel" or not isinstance(err, str) or not MEM_ERR.search(err):
             return ok, err, took
         if s["preset"] != "av1":
@@ -2305,6 +2442,14 @@ def _check_entry(h):
             codec = ""
     if codec in EDIT_CODECS:
         c["warn"].append(M("rep.w.edit", codec=codec))
+    try:  # audio with more than 8 channels was mixed down to 7.1 (only then the compressed file is read)
+        sa = [a.get("channels") or 0 for a in probe_cached(src).get("audio", [])]
+        oa = [a.get("channels") or 0 for a in probe(o).get("audio", [])] if any(x > 8 for x in sa) else []
+        for n, (a, b) in enumerate(zip(sa, oa), 1):
+            if b < a:
+                c["warn"].append(M("rep.w.downmix", n=n, a=a, b=b))
+    except Exception:
+        pass
     sc, oc = stream_counts(src), stream_counts(o)
     if sc and oc:
         for kind, k in (("video", "rep.w.lost_video"), ("subtitle", "rep.w.lost_subs"),
@@ -2367,7 +2512,7 @@ def _replace_one(key, item):
         _set_hist(key, verify_failed=True)
         raise _ItemError(M("verify.hash"))
     item["pct"] = 0
-    bad = verify_output(out, probe_cached(str(src)), item, src_path=str(src))
+    bad = verify_output(out, probe_cached(str(src), measure=True), item, src_path=str(src))  # measured duration (joined TS)
     if bad:
         _set_hist(key, verify_failed=True)
         raise _ItemError(bad)
@@ -2550,6 +2695,10 @@ def replace_run(keys):
     threading.Thread(target=run, daemon=True).start()
 
 
+CUT_EXT = {".mov", ".mp4", ".m4v", ".3gp", ".avi", ".ts", ".m2ts", ".mts", ".flv", ".wmv", ".asf", ".webm",
+           ".mpg", ".mpeg", ".vob"}  # containers the Test piece may be cut into, if MKV does not take the streams
+
+
 def do_test(job, s):
     info = job["info"]
     tdir = out_dir_for(job, s) / "_tests"
@@ -2557,7 +2706,6 @@ def do_test(job, s):
     stem = Path(out_path_for(job, s)).stem
     length = min(float(s.get("testlen") or 120), info["duration"] or 120)
     start = max(0.0, (info["duration"] - length) * 0.4) if info["duration"] > length else 0.0
-    ref = tdir / ("%s_original_cut.mkv" % stem)
     tag = "%s_%s_%s" % (s["preset"], s["quality"], s["speed"])
     test = tdir / ("%s_test_%s.mp4" % (stem, tag))
 
@@ -2566,30 +2714,57 @@ def do_test(job, s):
             job["status"] = "cancelled" if err == "cancel" else "error"
             job["error"] = "" if err == "cancel" else err
 
-    # 1) cut out a piece without re-encoding (via run_ffmpeg: progress is visible and "Stop" works)
-    ok, err, _ = run_ffmpeg(["-ss", "%.3f" % start, "-i", job["path"], "-t", "%.3f" % length,
-                             "-map", "0:V:0", "-map", "0:a?", "-c", "copy",
-                             "-progress", "pipe:1", "-nostats", str(ref)], job, length, M("phase.test_cut"), s)
-    if not ok:
-        _rm(ref)
-        return fail(err)
-    try:
-        ref_dur = probe(str(ref))["duration"] or length
-    except Exception:
-        ref_dur = length
-    # 2) compress the piece with the same settings
-    ok, err, enc_time = encode(job, s, str(ref), str(test), ref_dur, M("phase.test_enc"),
-                               ["-movflags", "+faststart"])
-    if not ok:
+    # 1) cut out a piece without re-encoding (via run_ffmpeg: progress is visible and "Stop" works).
+    #    MKV takes almost everything, but not all: old audio (adpcm_ima_qt in MOV) is not accepted, qtrle loses its
+    #    bit depth and does not decode. Then: the original's own container -> audio as FLAC/PCM -> without audio.
+    #    The full compression does not cut, so the Test must work wherever the compression works.
+    ext = Path(job["path"]).suffix.lower()
+    chans = max([a.get("channels") or 0 for a in info.get("audio") or []] or [0])
+    copy, mkv = ["-c", "copy"], tdir / ("%s_original_cut.mkv" % stem)
+    cuts = [(mkv, copy)]
+    if ext in CUT_EXT and ext != ".mkv":
+        cuts.append((tdir / ("%s_original_cut%s" % (stem, ext)), copy))
+    if info.get("audio"):
+        cuts += [(mkv, ["-c:v", "copy", "-c:a", "flac" if chans <= 8 else "pcm_s16le"]), (mkv, ["-c:v", "copy", "-an"])]
+    err, ok, enc_retry = "", False, ext in CUT_EXT and ext != ".mkv"
+    for i, (ref, codecs) in enumerate(cuts):
+        ok, e, _ = run_ffmpeg(["-ss", "%.3f" % start, "-i", job["path"], "-t", "%.3f" % length,
+                               "-map", "0:V:0", "-map", "0:a?"] + codecs +
+                              ["-progress", "pipe:1", "-nostats", str(ref)], job, length, M("phase.test_cut"), s)
+        if not ok:
+            _rm(ref)
+            if e == "cancel":
+                return fail(e)
+            err = err or e
+            continue
+        try:
+            ref_dur = probe(str(ref))["duration"] or length
+        except Exception:
+            ref_dur = length
+        # 2) compress the piece with the same settings
+        ok, e, enc_time = encode(job, s, str(ref), str(test), ref_dur, M("phase.test_enc"),
+                                 ["-movflags", "+faststart"])
+        if ok:
+            break
         _rm(test)
+        if e == "cancel" or not (i == 0 and enc_retry):
+            _rm(ref)
+            return fail(e)
+        # the MKV piece did not compress: once more from a piece in the original's own container
+        _rm(ref)
+        err = e
+    if not ok:
         return fail(err)
     ts, rs = test.stat().st_size, ref.stat().st_size
-    factor = (info["duration"] or ref_dur) / ref_dur
+    # Duration of the whole file unknown (not in the header, the measuring pass failed): there is nothing to
+    # scale the piece to. The clip numbers are honest; the forecast for the whole file is not given.
+    factor = info["duration"] / ref_dur if info["duration"] > 0 else None
     res = {"preset": s["preset"], "quality": s["quality"], "speed": s["speed"], "version": __version__,
            # the page builds the caption itself; speed/version/clip numbers are for "Share result"
            "clip_dur": ref_dur, "enc_time": enc_time,
-           "test_size": ts, "ref_size": rs, "est_size": int(ts * factor), "ratio": ts / rs if rs else 0,
-           "est_time": enc_time * factor, "vmaf": None, "test_path": str(test), "ref_path": str(ref)}
+           "test_size": ts, "ref_size": rs, "est_size": int(ts * factor) if factor else None,
+           "ratio": ts / rs if rs else 0, "est_time": enc_time * factor if factor else None,
+           "est_unknown": factor is None, "vmaf": None, "test_path": str(test), "ref_path": str(ref)}
     # 3) VMAF, if available. Above 1080p we compare at 1080p: the vmaf_v0.6.1 model is designed for it,
     #    and it is computed 2-3 times faster.
     #    Frames are matched by NUMBER, not by time: in a cut MKV the timestamps are rounded to 1 ms,
@@ -2775,7 +2950,7 @@ def load_queue():
 
     def reprobe(job):
         try:
-            info = probe_cached(job["path"])
+            info = probe_cached(job["path"], measure=True)
             with LOCK:
                 job["info"] = info
                 if job["status"] == "probing":
@@ -3597,7 +3772,7 @@ function jobStatic(j){
   body=`<div class="res">${j.status==="skipped"?esc(tr("job.skipped_prefix")):""}<b>${gb(j.size)} → ${gb(j.out_size)}</b> (${pctS(d)}%) <button class="btn sm" title="${esc(tr("btn.open_out_title"))}" onclick="api('/api/open',{id:${j.id}})">${esc(tr("btn.open_out"))}</button> <button class="btn sm" title="${esc(tr("btn.open_src_title"))}" onclick="api('/api/open',{id:${j.id},which:'src'})">${esc(tr("btn.open_src"))}</button>${!bigger&&j.status==="done"?` <button class="btn sm" title="${esc(tr("rep.btn_one_title"))}" onclick="openReplace(${esc(JSON.stringify(j.path))},${esc(JSON.stringify(j.out_path))})">${esc(tr("rep.btn_one"))}</button>`:""}${bigger?`<div class="note">${esc(tr("job.bigger"))}</div>`:""}</div>`}
  if(j.test){const x=j.test;const tb=x.ratio>=1;const label=x.preset?`${presetTitle(x.preset)} · ${tr("quality.name."+x.quality)}`:(x.label||"");
   body+=`<div class="res">${esc(tr("test.head",{label:"\u0001"}))
-   .replace("\u0001",`<i>${esc(label)}</i>`)}<br>${esc(tr("test.clip",{a:gb(x.ref_size),b:gb(x.test_size),pct:pctS((1-x.ratio)*100)}))} <b>${esc(tr("test.forecast",{size:gb(x.est_size)}))}</b>${esc(tr("test.time",{t:tm(x.est_time)}))}
+   .replace("\u0001",`<i>${esc(label)}</i>`)}<br>${esc(tr("test.clip",{a:gb(x.ref_size),b:gb(x.test_size),pct:pctS((1-x.ratio)*100)}))} ${x.est_size!=null?`<b>${esc(tr("test.forecast",{size:gb(x.est_size)}))}</b>${esc(tr("test.time",{t:tm(x.est_time)}))}`:`<b>${esc(tr("test.forecast_unknown"))}</b>`}
   ${x.vmaf!=null?`<br>VMAF: <span class="vm ${vmafCls(x.vmaf)}">${esc(nf(x.vmaf,1))}</span> ${esc(tr("test.vmaf_scale"))}`:`<br>${esc(tr("test.eyes"))}`}
   ${tb?`<div class="note">${esc(tr("test.not_smaller"))}</div>`:""}
   <br><button class="btn sm" style="margin-top:6px" onclick="api('/api/open',{id:${j.id},which:'test'})">${esc(tr("test.open"))}</button>${x.preset&&x.version&&x.enc_time!=null?` <button class="btn sm${isExp(x.preset)?" pri":""}" style="margin-top:6px" title="${esc(tr("test.share_title"))}" onclick="share(${j.id})">${esc(tr("test.share"))}</button>${isExp(x.preset)?`<div class="note">${esc(tr("test.share_exp"))}</div>`:""}`:""}</div>`}
@@ -3978,7 +4153,8 @@ def share_fields(x, i, size):
         "Clip: %s, %s -> %s (%+.1f%%)" % (hms(x.get("clip_dur")), mb(x.get("ref_size")), mb(x.get("test_size")),
                                          ((x.get("ratio") or 0) - 1) * 100),
         "Clip encode time: %s" % (hms(x["enc_time"]) if x.get("enc_time") is not None else "?"),
-        "Forecast for the whole file: %s, time %s" % (mb(x.get("est_size")), hms(x.get("est_time"))),
+        ("Forecast for the whole file: %s, time %s" % (mb(x.get("est_size")), hms(x.get("est_time")))
+         if x.get("est_size") is not None else "Forecast for the whole file: unknown (no duration in the file)"),
         "VMAF: %s" % ("%.2f" % x["vmaf"] if x.get("vmaf") is not None else "not measured")])
     words = {"nvidia": ("nvidia",), "amd": ("amd", "radeon"), "intel": ("intel",)}.get(HW_VENDOR.get(p.split("_")[0]))
     dev = (next((g.split(" (driver")[0] for g in gpus if any(w in g.lower() for w in words)), "?") if words
