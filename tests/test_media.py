@@ -98,6 +98,8 @@ with open(joined, "wb") as out:
     for _ in range(3):
         with open(seg, "rb") as f:
             out.write(f.read())
+check("1f0 an ordinary TS is not read whole when added, a joined one is",
+      app.probe(seg)["dur_check"] is False and app.probe(joined)["dur_check"] is True)
 info = app.probe_cached(joined, measure=True)
 check("1f joined TS: real duration is measured (15 s, header says ~5)", abs(info["duration"] - 15) < 0.7,
       (info["duration"], real_duration(joined)))

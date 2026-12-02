@@ -506,8 +506,61 @@ def probe(path):
     # No duration in the header: a browser recording (MediaRecorder WebM is written as a stream). Joined TS
     # (copy /b a.ts + b.ts): timestamps start over, and the "duration" from the header covers only the last piece.
     # Both are measured by a pass over the packets (probe_cached), otherwise the forecast and progress are wrong.
-    info["dur_check"] = info["duration"] <= 0 or "mpegts" in (fmt.get("format_name") or "")
+    info["dur_check"] = info["duration"] <= 0 or ("mpegts" in (fmt.get("format_name") or "") and _ts_joined(path))
     return info
+
+
+def _ts_joined(path, samples=16, chunk=256 * 1024):
+    """Do the video timestamps of a TS/M2TS go out of order (pieces joined one after another)? Reads only
+    16 x 256 KB, so a large m2ts is not read whole when it is added. True also when it could not be checked."""
+    try:
+        size = os.path.getsize(path)
+        pts = []
+        with open(path, "rb") as f:
+            for i in range(samples):
+                pos = max(0, size - chunk) * i // (samples - 1)
+                f.seek(pos)
+                v = _ts_first_pts(f.read(chunk))
+                if v is not None:
+                    pts.append((pos, v))
+    except OSError:
+        return True
+    if len(pts) < samples // 2:
+        return True
+    rates = []
+    for (p0, a), (p1, b) in zip(pts, pts[1:]):
+        d = b - a
+        if d < -2 ** 32:  # the 33-bit counter wrapped around: the time went on
+            d += 2 ** 33
+        if d < -90000:  # back by more than a second: timestamps start over
+            return True
+        if p1 > p0:
+            rates.append(max(d, 0) / float(p1 - p0))
+    rates.sort()
+    med = rates[len(rates) // 2] if rates else 0
+    return med <= 0 or rates[-1] > med * 8  # a jump of hours between neighbouring places: pieces of different times
+
+
+def _ts_first_pts(buf):
+    """PTS (in 1/90000 s) of the first video PES in a piece of TS (188-byte packets) or M2TS (192)."""
+    for ps in (188, 192):
+        for k in range(ps):
+            if all(k + n * ps < len(buf) and buf[k + n * ps] == 0x47 for n in range(8)):
+                break
+        else:
+            continue
+        for o in range(k, len(buf) - ps, ps):
+            b = buf[o:o + 188]
+            if b[0] != 0x47 or not b[1] & 0x40:
+                continue
+            afc = (b[3] >> 4) & 3
+            h = 4 + (1 + b[4] if afc & 2 else 0)
+            pl = b[h:]
+            if afc & 1 and len(pl) >= 14 and pl[:3] == b"\0\0\1" and (0xE0 <= pl[3] <= 0xEF or pl[3] == 0xFD) \
+                    and pl[7] & 0x80:
+                return (((pl[9] >> 1) & 7) << 30) | (pl[10] << 22) | ((pl[11] >> 1) << 15) | (pl[12] << 7) | (pl[13] >> 1)
+        return None
+    return None
 
 
 def measure_duration(path, timeout=900):
