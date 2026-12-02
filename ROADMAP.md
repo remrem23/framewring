@@ -42,6 +42,11 @@ Ideas and requests are welcome in [Issues](https://github.com/remrem23/framewrin
 - A short **How it works** hint on first run.
 - **History export and import** (export to the real *Documents* folder, timestamped name).
 
+## 1.0.0 — released 2026-12-02
+
+All the criteria below were met, so 1.0 is out. The release candidate (1.0.0-rc1) was skipped: there was no group of testers
+to give it to; experimental marks and the **📤 Share result** button took that role.
+
 ## Done in 0.9.5
 
 - The PyInstaller bootloader is compiled from source in the GitHub Actions build; documentation and screenshots updated.
@@ -64,13 +69,13 @@ New big features wait until after 1.0.
 | **0.9.3** ✓ | Done: full verification of compressed files and **⇄ Replace originals** (originals go to the Recycle Bin), first-run hint, history export/import. **Still pending:** install via `winget`. |
 | **0.9.5** ✓ | Done: bootloader compiled from source, updated docs and screenshots. |
 | **0.9.4** ✓ | Done: experimental marks, **📤 Share result**, builds and tests in GitHub Actions. |
-| **1.0.0-rc1** | Release candidate for testers (marked as pre-release, so the built-in updater doesn't offer it to everyone). |
-| **1.0.0** | When the criteria below are met. |
+| **1.0.0-rc1** | Skipped: no testers to give it to (see above). |
+| **1.0.0** ✓ | Released 2026-12-02: all the criteria below are met. |
 
 **Also before 1.0:** every release checked on VirusTotal; experimental marks for untested modes and a **Share test result**
 button, so anyone can report how a mode works on their hardware; ~~builds made by GitHub Actions~~ — done; ~~card payments on the support page (Ko-fi)~~ — done.
 
-**1.0 is released when:**
+**1.0 is released when** (all met for 1.0.0):
 - two weeks pass without a critical bug (damaged or lost files, the app won't start);
 - automated tests (safe replacement of originals, history, real compression on the CPU) pass for every build on a clean
   Windows machine in GitHub Actions — without a GPU and without Everything;
@@ -151,6 +156,11 @@ videos and send the result to [Issues](https://github.com/remrem23/framewring/is
 - Короткая подсказка **«Как это работает»** при первом запуске.
 - **Экспорт и импорт истории** (экспорт — в настоящую папку «Документы», имя с датой и временем).
 
+### 1.0.0 — вышел 2026-12-02
+
+Все условия ниже выполнены, поэтому вышел 1.0. Кандидат в релиз (1.0.0-rc1) пропущен: давать его было некому; эту роль
+взяли на себя пометка «экспериментальный» и кнопка **«📤 Поделиться результатом»**.
+
 ### Сделано в 0.9.5
 
 - Загрузчик PyInstaller собирается из исходников в сборке GitHub Actions; обновлены документация и скриншоты.
@@ -173,13 +183,13 @@ videos and send the result to [Issues](https://github.com/remrem23/framewring/is
 | **0.9.3** ✓ | Сделано: полная проверка сжатых файлов и **«⇄ Заменить оригиналы»** (оригиналы уходят в корзину), подсказка при первом запуске, экспорт и импорт истории. **Ещё не сделано:** установка через `winget`. |
 | **0.9.5** ✓ | Сделано: загрузчик из исходников, обновлённые документы и скриншоты. |
 | **0.9.4** ✓ | Сделано: пометка «экспериментальный», **«📤 Поделиться результатом»**, сборка и тесты в GitHub Actions. |
-| **1.0.0-rc1** | Кандидат в релиз для тестеров (помечен как предварительный, поэтому встроенное обновление не предлагает его всем). |
-| **1.0.0** | Когда выполнены условия ниже. |
+| **1.0.0-rc1** | Пропущен: давать его было некому (см. выше). |
+| **1.0.0** ✓ | Вышел 2026-12-02: все условия ниже выполнены. |
 
 **Ещё до 1.0:** проверка каждого релиза на VirusTotal; пометка «экспериментальный» у непроверенных режимов и кнопка
 **«Поделиться результатом теста»**, чтобы любой мог сообщить, как режим работает на его железе; ~~сборка через GitHub Actions~~ — сделано; ~~оплата картой на странице поддержки (Ko-fi)~~ — сделано.
 
-**1.0 выходит, когда:**
+**1.0 выходит, когда** (для 1.0.0 всё выполнено):
 - две недели без критических ошибок (порча или потеря файлов, программа не запускается);
 - автоматические тесты (безопасная замена оригиналов, история, настоящее сжатие на процессоре) проходят при каждой сборке
   на чистой Windows в GitHub Actions — без видеокарты и без Everything;

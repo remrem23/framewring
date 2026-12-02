@@ -6,6 +6,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [Sem
 Detailed development history with measurements: [DEVLOG.md](DEVLOG.md).
 Each version is described in English first, then in Russian.
 
+## [1.0.0] — 2026-12-02
+
+### English
+
+**First stable release.** Nothing new compared with 0.9.5 — the version number says that the 1.0 criteria are met:
+two weeks after 0.9.5 without a critical bug, automated tests (safe replacement of originals, history, real compression on the CPU)
+on every build on a clean Windows machine, modes not yet confirmed on real hardware marked *experimental*, the built-in update
+working, and the installer clean on VirusTotal.
+
+### Русский
+
+**Первый стабильный выпуск.** По сравнению с 0.9.5 ничего нового — номер версии говорит о том, что выполнены условия 1.0:
+две недели после 0.9.5 без критических ошибок, автотесты (безопасная замена оригиналов, история, настоящее сжатие на процессоре)
+при каждой сборке на чистой Windows, режимы, ещё не подтверждённые на реальном железе, помечены как «экспериментальные»,
+встроенное обновление работает, установщик чистый на VirusTotal.
+
 ## [0.9.5] — 2026-11-13
 
 ### English
