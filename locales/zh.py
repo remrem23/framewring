@@ -346,6 +346,7 @@ STRINGS = {
     "note.rename_failed": "压缩已完成，但无法重命名文件（正被其他程序占用）。"
                           "结果文件为“{name}”：请手动重命名，去掉“.part”。",
     "note.space_tight": "磁盘空间紧张（可用 {free} GB）：空间用尽时压缩会中断。",
+    "test.forecast_unknown": "无法预计整个文件：文件中未记录时长。",
     "note.image_subs": "原文件包含图形字幕（{codecs}）：MP4 无法容纳这类字幕。"
                        "如果需要，请保留原文件。",
     "note.interrupted": "上次程序在压缩此文件时被关闭，将从头开始。",

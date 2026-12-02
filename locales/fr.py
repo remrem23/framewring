@@ -350,6 +350,7 @@ STRINGS = {
     "note.rename_failed": "Compression terminée, mais impossible de renommer le fichier (un autre programme l'utilise). "
                           "Le résultat est « {name} » : renommez-le vous-même en supprimant « .part ».",
     "note.space_tight": "Peu d'espace disque ({free} Go libres) : s'il vient à manquer, la compression s'arrêtera.",
+    "test.forecast_unknown": "Pas de prévision pour le fichier entier : sa durée n'est pas enregistrée dans le fichier.",
     "note.image_subs": "L'original contient des sous-titres de type image ({codecs}) : le format MP4 ne peut pas les contenir. "
                        "Si vous en avez besoin, conservez l'original.",
     "note.interrupted": "La session précédente s'est fermée pendant la compression de ce fichier : il repartira de zéro.",

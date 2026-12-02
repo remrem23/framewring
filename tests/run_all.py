@@ -12,7 +12,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 # order: quick ones first
 SUITE_TIMEOUT = 900  # seconds per suite
-SUITES = ["test_history", "test_compress", "test_replace", "test_control"]
+SUITES = ["test_history", "test_compress", "test_media", "test_replace", "test_control"]
 
 
 def main():

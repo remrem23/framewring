@@ -361,6 +361,7 @@ RU = {
     "note.rename_failed": "Сжатие готово, но файл так и не удалось переименовать (занят другой программой). "
                           "Готовый результат: «{name}» — переименуй его сам, убрав «.part».",
     "note.space_tight": "Места на диске впритык (свободно {free} ГБ): если кончится, сжатие оборвётся.",
+    "test.forecast_unknown": "Прогноз для всего файла неизвестен: в файле не записана длительность.",
     "note.image_subs": "В оригинале есть субтитры-картинки ({codecs}): в MP4 они не переносятся. "
                        "Если нужны, не удаляй оригинал.",
     "note.interrupted": "Прошлый сеанс закрылся во время сжатия этого файла: начнётся заново.",
@@ -758,6 +759,7 @@ EN = {
     "note.rename_failed": "Compression finished, but the file couldn't be renamed (another program is using it). "
                           "The result is “{name}”: rename it yourself and remove “.part”.",
     "note.space_tight": "Disk space is tight ({free} GB free): if it runs out, compression will stop.",
+    "test.forecast_unknown": "No forecast for the whole file: its duration is not recorded in the file.",
     "note.image_subs": "The original has image-based subtitles ({codecs}): MP4 can't carry them. "
                        "If you need them, keep the original.",
     "note.interrupted": "The previous session closed while this file was compressing: it will start over.",
