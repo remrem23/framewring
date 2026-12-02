@@ -178,6 +178,10 @@ TROUBLESHOOTING
   Memory errors: turn the Windows page file back on. If you keep it off on
   purpose, hide the warning with its "x" button (remembered).
   Your own FFmpeg: replace ffmpeg.exe and ffprobe.exe in ffmpeg\bin.
+  An update puts the bundled FFmpeg back - replace them again afterwards.
+  "FFmpeg not found" in the installed or portable version: its files were
+  most likely removed or quarantined by an antivirus. Restore ffmpeg.exe
+  and ffprobe.exe from quarantine or reinstall Framewring.
   A file can't be ticked in "Replace originals": the reason is shown under
   its name. Want an original back: restore it from the Recycle Bin.
 
@@ -195,6 +199,10 @@ UPDATES
   newer one, a bar offers "Update": the installed version downloads the new
   setup.exe, verifies its SHA-256, installs it and restarts; settings, queue
   and history are kept. The portable version shows "Download" instead.
+  Updating the portable version: unpack the new zip into a new folder and
+  move the "data" folder from the old one into it (settings, queue and
+  history live there). Don't unpack over the old folder: old libraries
+  would mix with the new ones.
 
 PRIVACY
   The interface is a local server on 127.0.0.1 protected by a token.
@@ -396,6 +404,10 @@ Framewring Жмых находит на дисках тяжёлые видео �
   Сбои памяти: включи файл подкачки Windows. Если он выключен намеренно,
   скрой предупреждение крестиком (программа это запомнит).
   Свой FFmpeg: замени ffmpeg.exe и ffprobe.exe в папке ffmpeg\bin.
+  Обновление возвращает встроенный FFmpeg - после него замени их снова.
+  «FFmpeg не найден» в установленной или портабл-версии: скорее всего, его
+  файлы удалил или поместил в карантин антивирус. Восстанови ffmpeg.exe и
+  ffprobe.exe из карантина или переустанови Framewring.
   Файл нельзя отметить в «Заменить оригиналы»: причина написана под его
   именем. Нужно вернуть оригинал: восстанови его из корзины.
 
@@ -414,6 +426,9 @@ Framewring Жмых находит на дисках тяжёлые видео �
   setup.exe, сверяет его SHA-256, устанавливает и перезапускается;
   настройки, очередь и история сохраняются. У портабл-версии вместо неё -
   «Скачать».
+  Обновление портабл-версии: распакуй новый zip в новую папку и перенеси в
+  неё папку data из старой (там настройки, очередь и история). Не
+  распаковывай поверх старой папки: старые библиотеки смешаются с новыми.
 
 ПРИВАТНОСТЬ
   Интерфейс - локальный сервер на 127.0.0.1, защищённый токеном.

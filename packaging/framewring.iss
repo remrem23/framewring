@@ -6,6 +6,11 @@
 #ifndef AppVer
   #define AppVer "0.0.0"
 #endif
+; x64compatible, runasoriginaluser with autopf and the rest need Inno Setup 6.3 or newer:
+; an older compiler must stop here (locally and in CI), not build a different installer
+#if Ver < EncodeVer(6,3,0)
+  #error Inno Setup 6.3.0 or newer is required
+#endif
 #define Src "..\build\dist\Framewring"
 
 [Setup]
@@ -73,15 +78,44 @@ Name: "{autoprograms}\{cm:AppTitle}"; Filename: "{app}\Framewring.exe"
 Name: "{autodesktop}\{cm:AppTitle}"; Filename: "{app}\Framewring.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Framewring.exe"; Description: "{cm:LaunchProgram,{cm:AppTitle}}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser: an "install for all users" runs elevated; the program must start as the normal user anyway
+Filename: "{app}\Framewring.exe"; Description: "{cm:LaunchProgram,{cm:AppTitle}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; update from the program itself (silent, with /FWUPDATE=1) - start the new version right away
-Filename: "{app}\Framewring.exe"; Flags: nowait skipifnotsilent; Check: IsSelfUpdate
+Filename: "{app}\Framewring.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: IsSelfUpdate
 
 ; Settings, queue and history (%APPDATA%\Framewring) are not touched on uninstall:
 ; a reinstall must not lose the compression history.
 
 [Code]
+var
+  Installed: Boolean;
+
 function IsSelfUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:FWUPDATE|0}') = '1';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+// The program closed itself to let the update in. If the update failed or was cancelled, start the old
+// version again, so the person is not left with the program gone.
+procedure DeinitializeSetup();
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if IsSelfUpdate and not Installed then
+  begin
+    try
+      Exe := ExpandConstant('{app}\Framewring.exe');
+    except
+      Exe := '';
+    end;
+    if (Exe <> '') and FileExists(Exe) then
+      ExecAsOriginalUser(Exe, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;
