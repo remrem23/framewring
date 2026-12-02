@@ -178,6 +178,10 @@ STRINGS = {
     "verify.audio_short": "el audio del archivo comprimido es más corto: original {a} s, comprimido {b} s",
     "rep.done_partial": "Reemplazados: {ok} de {n}. Mira los mensajes junto a los demás archivos.",
     "rep.load_failed": "No se pudo cargar la lista — cierra esta ventana y vuelve a abrirla.",
+    "err.src_changed": "El original cambió mientras se comprimía (se amplió, se reemplazó o se editó), así que el resultado no se guardó. Vuelve a comprimir el archivo.",
+    "note.result_shorter": "El resultado es más corto que el original: {b} s en lugar de {a} s. Parece que el original está cortado o dañado; revisa el resultado antes de reemplazar.",
+    "verify.no_duration": "el encabezado del original no indica la duración y no se pudo medir, así que no se puede comprobar que el archivo comprimido no sea más corto",
+    "warn.ffmpeg_build": "FFmpeg viene con el programa, pero faltan sus archivos; lo más probable es que un antivirus los haya eliminado o puesto en cuarentena. Restaura ffmpeg.exe y ffprobe.exe desde la cuarentena (carpeta ffmpeg\\bin del programa) o reinstala el programa.",
     "preset.vt_hevc.title": "GPU Mac · H.265",
     "preset.vt_hevc.desc": "Codificador por hardware de Mac (VideoToolbox). Rápido, pero los archivos son más grandes "
                            "que con la CPU.",

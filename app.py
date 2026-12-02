@@ -6,6 +6,7 @@ A wrapper around FFmpeg. Works only on your computer, files never leave it.
 Requirements: Python 3.8+ and FFmpeg (in PATH or in an ffmpeg folder next to the script).
 """
 import ctypes
+import errno
 import json
 import os
 import re
@@ -561,7 +562,10 @@ def write_json(path, text, backup_every=0):
     updated concurrently from compression and from replacement."""
     with _WRITE_LOCK:
         tmp = path.with_name("%s.%d.tmp" % (path.name, threading.get_ident()))
-        tmp.write_text(text, encoding="utf-8")
+        with open(str(tmp), "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the rename: a power cut must not leave an empty file in its place
         for i in range(10):
             try:
                 os.replace(str(tmp), str(path))
@@ -600,7 +604,7 @@ def load_settings():
     s.update(_RAW_SETTINGS)
     if from_bak:
         try:
-            SETTINGS_FILE.write_text(json.dumps(raw, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(SETTINGS_FILE, json.dumps(raw, ensure_ascii=False, indent=1))
         except Exception:
             pass
     return s
@@ -666,16 +670,22 @@ def _norm(p):
     return os.path.normcase(os.path.abspath(str(p)))
 
 
+def _service_file(name):
+    """Our own temporary files: an unfinished result and the temp file of a replace. Never sources."""
+    n = name.lower()
+    return n.endswith(".part.mp4") or n.endswith(".framewring-new.mp4")
+
+
 def add_path(p):
     p = p.strip().strip('"').strip("'")
     if not p:
         return []
-    path = Path(os.path.expanduser(p))
+    path = Path(os.path.abspath(os.path.expanduser(p)))  # a relative path would depend on the current folder
     if path.is_dir():
         files = sorted((f for f in path.iterdir() if f.is_file() and f.suffix.lower() in VIDEO_EXT
-                        and not f.name.lower().endswith(".part.mp4")), key=lambda f: f.name.lower())
+                        and not _service_file(f.name)), key=lambda f: f.name.lower())
     elif path.is_file():
-        files = [path]
+        files = [] if _service_file(path.name) else [path]
     else:
         return [{"error": M("err.not_found_path", path=p)}]
     new = []
@@ -758,21 +768,95 @@ def out_path_for(job, s):
                 stem = "%s_%s" % (src.stem, src.suffix.lstrip(".").lower())
         except OSError:
             pass
-    # Shared folder of someone else (set in "Save to"): a file with no known owner is treated as foreign -
-    # identical names from different memory cards (GH010001.MP4) are very common.
-    shared = bool(s.get("outdir")) and not same
+    # An existing file is ours only if the history proves it: an entry for THIS source whose fingerprints match both
+    # the current source and the current file. A same-name file is otherwise foreign - identical names from different
+    # memory cards (GH010001.MP4), or a reused import folder where the same path now holds another video.
+    # OUT_OWNERS only reserves names for files not written yet (two queued sources never get one name).
     o = base = d / (stem + ".mp4")
     n = 2
-    with LOCK:
-        while True:
+    while True:
+        with LOCK:
             owner = OUT_OWNERS.get(_norm(o))
-            if owner == ks:
+        if owner in (None, ks) and not _same_file(o, src):
+            if not os.path.lexists(str(o)) or _own_result(src, o):
                 break
-            if owner is None and not _same_file(o, src) and not (shared and o.exists()):
-                break
-            o = base.with_name("%s (%d).mp4" % (base.stem, n))
-            n += 1
+        o = base.with_name("%s (%d).mp4" % (base.stem, n))
+        n += 1
     return o
+
+
+def _own_result(src, out):
+    """The history entry proving that `out` is our result of the current `src`, or None.
+    Imported and replaced entries never count; both fingerprints must match the files as they are now."""
+    try:
+        ss, so = src_sig(str(src)), src_sig(str(out))
+    except OSError:
+        return None
+    key = (_norm(src), _norm(out))
+    with LOCK:
+        for h in reversed(_hist_index().get(key, ())):
+            if not h.get("imported") and not h.get("replaced") and _sigs_match(h, ss, so):
+                return dict(h)
+    return None
+
+
+def _sigs_match(h, ss, so):
+    """Whether entry h describes the source and result whose current fingerprints are ss and so."""
+    hs, ho = h.get("src_sig"), h.get("out_sig")
+    if hs is None and ho is None:
+        # an entry of 0.9.2 or older has no fingerprints: the paths (already matched) and both sizes must match
+        return isinstance(h.get("size"), int) and isinstance(h.get("out_size"), int) and \
+            h["size"] == ss[0] and h["out_size"] == so[0]
+    if not (isinstance(hs, list) and isinstance(ho, list) and len(hs) == 2 and len(ho) == 2):
+        return False
+    if hs == ss and ho == so:
+        return True
+    # FAT32/exFAT keep local time: after a daylight saving change Windows shows both files exactly one hour off.
+    # Same sizes and the same +-1 h shift of BOTH files is still the same pair.
+    d = ss[1] - hs[1]
+    return hs[0] == ss[0] and ho[0] == so[0] and abs(d) == 3600 and so[1] - ho[1] == d
+
+
+_HIST_IDX = {"key": None, "idx": {}}
+
+
+def _hist_index():
+    """(norm src, norm out) -> history entries (oldest first). Rebuilt when the history changes, so looking up a
+    candidate result name (also from the parallel scan threads) does not walk the whole history. Call under LOCK.
+    The entries are the live dicts: changes of their fields are seen without a rebuild."""
+    items = HISTORY["items"]
+    k = (id(items), len(items), HISTORY["ver"])
+    if _HIST_IDX["key"] != k:
+        idx = {}
+        for h in items:
+            if isinstance(h, dict) and isinstance(h.get("src"), str) and isinstance(h.get("out"), str):
+                idx.setdefault((_norm(h["src"]), _norm(h["out"])), []).append(h)
+        _HIST_IDX.update(key=k, idx=idx)
+    return _HIST_IDX["idx"]
+
+
+def _move_new(a, b):
+    """Rename a -> b only if b does not exist (FileExistsError otherwise): never overwrites anything."""
+    if IS_WIN:
+        os.rename(str(a), str(b))  # Windows: rename fails if the target exists
+        return
+    try:
+        os.link(str(a), str(b))  # fails if the target exists (POSIX rename would overwrite)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        # vfat/exFAT, SMB and many FUSE file systems have no hard links: check, then a plain rename
+        # (a file appearing in the instant between the two is the only, tiny, gap)
+        if e.errno not in _NO_LINK:
+            raise
+        if os.path.lexists(str(b)):
+            raise FileExistsError(errno.EEXIST, "File exists", str(b))
+        os.rename(str(a), str(b))
+        return
+    os.unlink(str(a))
+
+
+_NO_LINK = {getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EMLINK", "ENOSYS") if hasattr(errno, n)}
 
 
 def audio_args(job, s):
@@ -1619,32 +1703,44 @@ def free_bytes(d):
 def finalize(part, out, job):
     """part -> out. Right after writing, a big file is often held by an antivirus (scanning) or Explorer
     (building a preview), and the final file may be open in a player. This used to give an "Error" after
-    an hour of compression. Now we wait, say what is happening, and in the worst case leave the finished file as is."""
+    an hour of compression. Now we wait, say what is happening, and in the worst case leave the finished file as is.
+    Never overwrites a file it cannot prove to be our own earlier result of this source: a file that appeared at
+    the target during compression (a foreign one, or one a replace has just put there) stays, and the result gets
+    a free name."""
     t0 = time.time()
     alt = None
+
+    def free_alt():
+        n = 2
+        while True:
+            a = out.with_name("%s (%d).mp4" % (out.stem, n))
+            with LOCK:
+                free_name = OUT_OWNERS.get(_norm(a)) in (None, _norm(job["path"]))
+            if free_name and not os.path.lexists(str(a)):
+                return a
+            n += 1
     while True:
         target = alt or out
         try:
-            os.replace(str(part), str(target))
+            if os.path.lexists(str(target)) and _own_result(job["path"], target):
+                os.replace(str(part), str(target))  # our own earlier result of this same source: re-compressed
+            else:
+                _move_new(part, target)
             if alt:
                 with LOCK:
                     add_note(job, M("note.saved_as", out=out.name, alt=alt.name))
             return target
+        except FileExistsError:  # the name was taken meanwhile: never overwrite, take a free one
+            alt = free_alt()
+            continue
         except OSError as e:
             if not isinstance(e, PermissionError) and getattr(e, "winerror", None) not in (5, 32, 33):
                 raise
         waited = time.time() - t0
         with LOCK:
             job["phase"] = M("phase.save_wait", secs=int(waited))
-        if waited > 60 and alt is None:
-            n = 2
-            while True:  # maybe the old result itself is busy: try another name
-                alt = out.with_name("%s (%d).mp4" % (out.stem, n))
-                with LOCK:
-                    free_name = OUT_OWNERS.get(_norm(alt)) in (None, _norm(job["path"]))
-                if not alt.exists() and free_name:
-                    break
-                n += 1
+        if waited > 60 and alt is None:  # maybe the old result itself is busy: try another name
+            alt = free_alt()
         if waited > 600:  # 10 minutes: give up, but the work is not lost
             with LOCK:
                 add_note(job, M("note.rename_failed", name=part.name))
@@ -1702,7 +1798,7 @@ def do_full(job, s):
             job["status"], job["error"] = "error", M("err.same_as_src")
         return
     out.parent.mkdir(parents=True, exist_ok=True)
-    if s.get("skip") and out.exists():
+    if s.get("skip") and out.exists() and _own_result(job["path"], out):  # only our result of THIS source
         with LOCK:
             OUT_OWNERS[_norm(out)] = _norm(job["path"])
             job["status"], job["out_path"], job["out_size"] = "skipped", str(out), out.stat().st_size
@@ -1738,6 +1834,17 @@ def do_full(job, s):
         stop.set()
         with LOCK:
             job["part"], CUR["part"] = "", None
+    if ok and job.get("src_sig"):  # the original changed while it was read: the result may be a mix - not trusted
+        try:
+            changed = src_sig(job["path"]) != job["src_sig"]
+        except OSError:
+            changed = True
+        if changed:
+            _rm_part(part)
+            with LOCK:
+                OUT_OWNERS.pop(_norm(out), None)
+                job["status"], job["error"] = "error", M("err.src_changed")
+            return
     if not ok and job.get("_nogain") and err != "cancel":
         _rm(part)
         with LOCK:
@@ -1763,6 +1870,15 @@ def do_full(job, s):
             os.utime(str(out), (st.st_atime, st.st_mtime))
         except OSError:
             pass
+        sd = job["info"].get("duration") or 0
+        if sd:  # a truncated or damaged original: ffmpeg stops where the data ends, the result is shorter
+            try:
+                od = probe(str(out)).get("duration") or 0
+            except Exception:
+                od = 0
+            if od and od < sd - max(1.0, min(3.0, sd * 0.001)):
+                with LOCK:
+                    add_note(job, M("note.result_shorter", a=round(sd, 1), b=round(od, 1)))
         img = [c for c in (job["info"].get("subs") or []) if c not in TEXT_SUBS]
         if img:
             with LOCK:
@@ -1771,7 +1887,9 @@ def do_full(job, s):
             job["status"], job["pct"], job["out_path"], job["out_size"] = "done", 100, str(out), out.stat().st_size
         tst = job.get("test") or {}
         # VMAF of the test is used only if the test had the same mode and quality as the compression
-        tv = tst.get("vmaf") if tst.get("preset") == s["preset"] and tst.get("quality") == s["quality"] else None
+        # and was made on this very file (same fingerprint: the file was not swapped between the Test and now)
+        tv = tst.get("vmaf") if tst.get("preset") == s["preset"] and tst.get("quality") == s["quality"] \
+            and tst.get("src_sig") and tst.get("src_sig") == job.get("src_sig") else None
         try:
             out_sig = src_sig(str(out))
         except OSError:
@@ -1809,6 +1927,13 @@ def src_sig(path):
     """File fingerprint: size and modification time (to the second)."""
     st = os.stat(path)
     return [st.st_size, int(st.st_mtime)]
+
+
+def _sig_or_none(path):
+    try:
+        return src_sig(path)
+    except OSError:
+        return None
 
 
 def _hkey(h):
@@ -2043,6 +2168,13 @@ def verify_output(out, src_info, item, src_path=None):
     except Exception as e:
         return M("verify.probe", detail=str(e)[:200])
     sd, od = src_info.get("duration") or 0, oi.get("duration") or 0
+    if not sd:
+        # No duration in the original's header (browser WebM, joined TS, a stream written to a pipe): without it a
+        # shortened result could pass when there is no audio either. Measure how far the original's video really
+        # goes (read without decoding); if that fails, the replace is blocked.
+        err, sd = _decode_check(src_path, ["-map", "0:V:0", "-c", "copy"], 1) if src_path else ("", 0)
+        if err or not sd:
+            return M("verify.no_duration")
     tol = max(1.0, min(3.0, sd * 0.001))  # re-encoding does not change the duration by more than a fraction of a second
     if sd and abs(od - sd) > tol:
         return M("verify.duration", a=round(sd, 1), b=round(od, 1))
@@ -2118,6 +2250,12 @@ def _check_entry(h):
     src, o = h.get("src"), h.get("out")
     c = {"key": _hkey(h), "name": h.get("name") or Path(src).name, "src": src, "out": o,
          "size": h.get("size") or 0, "out_size": h.get("out_size") or 0, "warn": [], "block": []}
+    if h.get("imported"):
+        # from a foreign history file: authenticity cannot be confirmed. Its paths are not even looked at:
+        # opening the window must not reach out to a \\server path written in that file (Windows would send
+        # the user's NTLM hash there).
+        c["block"].append(M("rep.b.imported"))
+        return c
     if h.get("replaced"):
         c["block"].append(M("rep.b.replaced"))
         return c
@@ -2128,9 +2266,7 @@ def _check_entry(h):
         c["block"].append(M("rep.b.out_missing"))
         return c
     c["size"], c["out_size"] = os.path.getsize(src), os.path.getsize(o)
-    if h.get("imported"):
-        c["block"].append(M("rep.b.imported"))  # from a foreign history file: authenticity cannot be confirmed
-    elif not h.get("src_sig") or not h.get("out_sig") or not h.get("out_hash"):
+    if not h.get("src_sig") or not h.get("out_sig") or not h.get("out_hash"):
         c["block"].append(M("rep.b.old_entry"))  # entry of an old version: authenticity cannot be confirmed
     else:
         if src_sig(src) != h["src_sig"]:
@@ -2212,8 +2348,7 @@ def _set_hist(key, **kw):
             else:
                 HISTORY["items"][i][k] = v
         HISTORY["ver"] += 1
-        data = json.dumps(HISTORY["items"], ensure_ascii=False, indent=0)
-    write_json(HISTORY_FILE, data)
+    save_history()
     return True
 
 
@@ -2288,10 +2423,10 @@ def _replace_one(key, item):
         os.rename(str(tmp), str(target))  # will not overwrite if the name is suddenly taken
     except OSError as e:
         raise _ItemError(M("rep.err.final", tmp=str(tmp), detail=str(e)[:200]), after=True)
-    if not same_vol:
+    if not same_vol and os.path.getsize(str(target)) == h["out_sig"][0]:  # the checked copy is in place
         _rm(out)
-    try:  # remove the empty "compressed" folder (never the output folder you chose)
-        if out.parent.name.lower() == "compressed" and not any(out.parent.iterdir()):
+    try:  # remove the empty default "compressed" folder next to the original (never an output folder you chose)
+        if _same_dir(out.parent, src.parent / "compressed") and not any(out.parent.iterdir()):
             out.parent.rmdir()
     except OSError:
         pass
@@ -2319,6 +2454,16 @@ def replace_recover():
             print(" replace_recover: %s" % e)
 
 
+def _is_our_out(path, h):
+    """The file is exactly the compressed file of this history entry: size and SHA-256 recorded after compression."""
+    try:
+        if not h.get("out_sig") or not h.get("out_hash") or os.path.getsize(str(path)) != h["out_sig"][0]:
+            return False
+        return file_sha256(str(path)) == h["out_hash"]
+    except (OSError, TypeError, IndexError):
+        return False
+
+
 def _recover_one(h):
     if True:
         key, src, out, tmp = _hkey(h), Path(h["src"]), Path(h["out"]), Path(h["replace_tmp"])
@@ -2328,28 +2473,39 @@ def _recover_one(h):
             return
         try:
             if tmp.exists():
+                copy = bool(h.get("replace_copy"))
                 if src.exists():  # original untouched - restore as it was
-                    if h.get("replace_copy"):
-                        _rm(tmp)
+                    if copy:
+                        if out.exists():
+                            _rm(tmp)  # only a copy: the compressed file itself is still in its place
+                        elif _is_our_out(tmp, h):
+                            _move_new(tmp, out)
                     elif not out.exists():
-                        os.rename(str(tmp), str(out))
+                        _move_new(tmp, out)
+                    _set_hist(key, replace_tmp=None, replace_copy=None)
+                elif not _is_our_out(tmp, h):
+                    # An unfinished copy (another drive) or a changed file: never put it in place of the original.
+                    # The compressed file stays where it was; the original (if it is in the Recycle Bin) can be restored.
+                    if copy and out.exists():
+                        _rm(tmp)
+                    elif not copy and not out.exists():
+                        _move_new(tmp, out)
                     _set_hist(key, replace_tmp=None, replace_copy=None)
                 else:  # original already in the Recycle Bin - put the compressed one in its place
                     target = _replace_target(src)
                     if not target.exists():
-                        os.rename(str(tmp), str(target))
-                        if h.get("replace_copy"):
-                            _rm(out)
+                        _move_new(tmp, target)
+                        if copy and os.path.getsize(str(target)) == h["out_sig"][0]:
+                            _rm(out)  # removed only once the checked copy stands in place of the original
                         _set_hist(key, replaced=True, out=str(target), replaced_t=time.time(), replace_tmp=None,
                                   replace_copy=None, out_sig=src_sig(str(target)))
             else:
                 target = _replace_target(src)
-                if not src.exists() and target.exists() and h.get("out_sig") and \
-                        os.path.getsize(str(target)) == h["out_sig"][0]:
+                if not src.exists() and target.exists() and _is_our_out(target, h):
                     _set_hist(key, replaced=True, out=str(target), replaced_t=time.time(), replace_tmp=None,
                               replace_copy=None, out_sig=src_sig(str(target)))
-                elif src.exists() and h.get("out_sig") and target == src and \
-                        os.path.getsize(str(src)) == h["out_sig"][0] and src_sig(str(src)) != h.get("src_sig"):
+                elif src.exists() and target == src and src_sig(str(src)) != h.get("src_sig") and \
+                        _is_our_out(src, h):
                     # .mp4 original: the compressed file is already in its place - the replacement was completed
                     _set_hist(key, replaced=True, out=str(src), replaced_t=time.time(), replace_tmp=None,
                               replace_copy=None, out_sig=src_sig(str(src)))
@@ -2457,6 +2613,24 @@ def do_test(job, s):
         job["test"], job["status"], job["pct"] = res, "tested", 100
 
 
+_NUM = (int, float)
+IMPORT_FIELDS = {"t": _NUM, "src": str, "out": str, "name": str, "size": int, "out_size": int, "duration": _NUM,
+                 "src_codec": str, "vmaf": _NUM, "preset": str, "quality": str, "speed": str, "secs": _NUM,
+                 "replaced": bool, "replaced_t": _NUM}
+
+
+def _import_fields(x):
+    """Fields of an entry from a history file chosen by the person: only known fields of the right type
+    (a list where a number is expected must not break the history window or the replace check)."""
+    out = {}
+    for k, kind in IMPORT_FIELDS.items():
+        v = x.get(k)
+        if isinstance(v, kind) and (kind is bool or not isinstance(v, bool)) and \
+                not (isinstance(v, float) and v != v):  # no NaN
+            out[k] = v
+    return out
+
+
 SHARE_PENDING = {}  # job id -> the "Share result" fields last shown to the person (opened only as shown)
 HISTORY_FILE = DATA_DIR / "history.json"
 HISTORY = {"items": [], "ver": 0}
@@ -2467,9 +2641,10 @@ def load_history():
     if items is not None:
         HISTORY["items"] = [x for x in items if isinstance(x, dict) and isinstance(x.get("src"), str)
                             and isinstance(x.get("out"), str) and x.get("src") and x.get("out")]
+        HISTORY["ver"] += 1
         if from_bak:  # the main file is missing or corrupted - put it back at once
             try:
-                write_json(HISTORY_FILE, json.dumps(HISTORY["items"], ensure_ascii=False, indent=0))
+                save_history()
             except Exception:
                 pass
     with LOCK:  # results of earlier sessions belong to their own sources
@@ -2478,14 +2653,26 @@ def load_history():
                 OUT_OWNERS.setdefault(_norm(h["out"]), _norm(h["src"]))
 
 
+_HIST_SAVE = threading.Lock()
+
+
+def save_history():
+    """Write the history to disk. The snapshot is taken inside _HIST_SAVE, so the last write always holds the newest
+    state: a slower writer can no longer put an older list over a newer one (e.g. losing a "replace started" mark).
+    Never call it while holding LOCK."""
+    with _HIST_SAVE:
+        with LOCK:
+            data = json.dumps(HISTORY["items"], ensure_ascii=False, indent=0)
+        write_json(HISTORY_FILE, data)
+
+
 def add_history(entry):
     """Log of everything compressed: independent of the job list, "Remove finished" does not touch it."""
     with LOCK:
         HISTORY["items"].append(entry)
         HISTORY["ver"] += 1
-        data = json.dumps(HISTORY["items"], ensure_ascii=False, indent=0)
     try:
-        write_json(HISTORY_FILE, data)
+        save_history()
     except Exception:
         pass
 
@@ -2619,7 +2806,14 @@ def worker():
         keep_awake(bool(s.get("nosleep")))
         try:
             if job["mode"] == "test":
+                sig = _sig_or_none(job["path"])
                 do_test(job, s)
+                # the Test result belongs to the file it was made on: its VMAF is used for the compression only
+                # if the fingerprint is the same then (the file was not swapped or edited in between)
+                if sig and sig == _sig_or_none(job["path"]):
+                    with LOCK:
+                        if job["status"] == "tested" and isinstance(job.get("test"), dict):
+                            job["test"]["src_sig"] = sig
             else:
                 do_full(job, s)
         except Exception as e:
@@ -2724,7 +2918,10 @@ def open_folder(path):
     target = str(p.parent if p.is_file() else p)
     if IS_WIN:
         if p.is_file():
-            subprocess.Popen(["explorer", "/select,", str(p)])
+            # explorer.exe by its full path (not whatever "explorer" is found first) and the file in quotes:
+            # Explorer splits its arguments at commas, so "a, b.mp4" would select the wrong thing
+            exe = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "explorer.exe")
+            subprocess.Popen('"%s" /select,"%s"' % (exe, os.path.abspath(str(p))))
         else:
             os.startfile(target)
     elif IS_MAC:
@@ -2809,7 +3006,7 @@ class H(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(403, {"error": "forbidden"})
         if self.path == "/api/ping" and not self._from_browser():  # second launch: "Framewring is already running here"
-            return self._send(200, {"app": "Framewring"})
+            return self._send(200, {"app": "Framewring", "user": USER_ID})
         if self.path == "/" or self.path.startswith("/?"):
             m = re.search(r"[?&]t=([0-9a-f]+)", self.path)
             if not m or not self._tok_ok(m.group(1)):  # the page with the key - only via a link from the program itself
@@ -2988,9 +3185,7 @@ class H(BaseHTTPRequestHandler):
             webbrowser.open(UPDATE["notes_url"] or RELEASES_URL)
             return None
         if path == "/api/update_install":
-            if UPDATE["state"] in ("download", "install"):
-                return None
-            install_update()
+            install_update()  # checks and sets its state under LOCK itself
             return None
         if path == "/api/url":
             url = b.get("url")
@@ -3005,6 +3200,8 @@ class H(BaseHTTPRequestHandler):
                     i = b.get("hist")
                     h = HISTORY["items"][i] if isinstance(i, int) and 0 <= i < len(HISTORY["items"]) else None
                     target = h and (h["src"] if which == "src" else h["out"])
+                    if h and h.get("imported") and str(target).replace("/", "\\").startswith("\\\\"):
+                        target = None  # a network path from a foreign history file: not even checked (NTLM leak)
                 else:
                     j = next((x for x in JOBS if x["id"] == b.get("id")), None)
                     target = j and (j["path"] if which == "src" else
@@ -3043,12 +3240,10 @@ class H(BaseHTTPRequestHandler):
                 items = json.loads(Path(files[0]).read_text(encoding="utf-8"))
                 if not isinstance(items, list):
                     raise ValueError
-                items = [x for x in items if isinstance(x, dict) and isinstance(x.get("src"), str)
-                         and isinstance(x.get("out"), str) and x.get("src") and x.get("out")]
-                for x in items:  # imported entries cannot be replaced until the file is re-compressed
-                    for k in ("replace_tmp", "replace_copy", "src_sig", "out_sig", "out_hash", "verify_failed"):
-                        x.pop(k, None)
-                    x["imported"] = True
+                # imported entries cannot be replaced until the file is re-compressed: only plain, well-typed fields
+                # are taken (no fingerprints, no replace state), anything else in the file is dropped
+                items = [dict(_import_fields(x), imported=True) for x in items if isinstance(x, dict)
+                         and isinstance(x.get("src"), str) and isinstance(x.get("out"), str) and x.get("src") and x.get("out")]
             except Exception:
                 raise UserError("hist.import_bad")
             with LOCK:
@@ -3057,10 +3252,9 @@ class H(BaseHTTPRequestHandler):
                 HISTORY["items"].extend(new)
                 HISTORY["items"].sort(key=lambda h: h.get("t") or 0)
                 HISTORY["ver"] += 1
-                data = json.dumps(HISTORY["items"], ensure_ascii=False, indent=0)
                 for h in new:
                     OUT_OWNERS.setdefault(_norm(h["out"]), _norm(h["src"]))
-            write_json(HISTORY_FILE, data)
+            save_history()
             return {"added": len(new)}
         if path == "/api/history":
             with LOCK:
@@ -3332,7 +3526,7 @@ function renderUpd(){const u=S.update||{};let h="";
   else if(u.state==="install")act=`<span>${esc(tr("upd.installing"))}</span>`;
   else act=(u.state==="error"?`<span style="color:var(--err)">${esc(tr("upd.failed",{err:msg(u.err)}))}</span> `:"")+
    (inst?`<button class="btn sm pri" onclick="updInstall()">${esc(tr("upd.install"))}</button>`:`<button class="btn sm pri" onclick="api('/api/update_page')">${esc(tr("upd.download"))}</button>`)+
-   `<button class="btn sm" onclick="api('/api/update_page')">${esc(tr("upd.notes"))}</button><button class="btn sm" onclick="localStorage.setItem('fw_upd_skip','${esc(u.latest)}');renderUpd()">${esc(tr("upd.later"))}</button>`;
+   `<button class="btn sm" onclick="api('/api/update_page')">${esc(tr("upd.notes"))}</button><button class="btn sm" data-v="${esc(u.latest)}" onclick="localStorage.setItem('fw_upd_skip',this.dataset.v);renderUpd()">${esc(tr("upd.later"))}</button>`;
   h=`<div class="updbox"><b>${esc(tr("upd.available",{v:u.latest}))}</b><div class="row" style="align-items:center">${act}</div></div>`}
  setHTML($("upd"),h)}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){donate(false);report(false);closeReplace();shareClose()}});
@@ -3438,7 +3632,7 @@ function renderJobs(){
 }
 function render(){renderUpd();repTick();renderIntro();
  const c=S.caps;$("ver").textContent=c.ffmpeg?(c.version||tr("ver.found")).replace(/Copyright.*/,"").slice(0,60):tr("ver.missing");
- setHTML($("warn"),!c.ffmpeg||!c.ffprobe?`<div class="warnbox"><b>${esc(tr("warn.ffmpeg_t"))}</b> ${esc(tr("warn.ffmpeg_1"))}<br>Windows: <code>winget install Gyan.FFmpeg</code> · Mac: <code>brew install ffmpeg</code><br>${esc(tr("warn.ffmpeg_2"))}</div>`:c.pagefile_off&&localStorage.getItem("fw_nopf")!=="1"?`<div class="warnbox"><button class="btn sm" style="float:right;margin-left:10px" title="${esc(tr("common.close"))}" onclick="localStorage.setItem('fw_nopf','1');render()">✕</button><b>${esc(tr("warn.pf_t"))}</b> ${esc(tr("warn.pf_1"))}<br>Win+R → <code>sysdm.cpl</code> ${esc(tr("warn.pf_2"))}</div>`:"");
+ setHTML($("warn"),!c.ffmpeg||!c.ffprobe?(S.install_kind!=="source"?`<div class="warnbox"><b>${esc(tr("warn.ffmpeg_t"))}</b> ${esc(tr("warn.ffmpeg_build"))}</div>`:`<div class="warnbox"><b>${esc(tr("warn.ffmpeg_t"))}</b> ${esc(tr("warn.ffmpeg_1"))}<br>Windows: <code>winget install Gyan.FFmpeg</code> · Mac: <code>brew install ffmpeg</code><br>${esc(tr("warn.ffmpeg_2"))}</div>`):c.pagefile_off&&localStorage.getItem("fw_nopf")!=="1"?`<div class="warnbox"><button class="btn sm" style="float:right;margin-left:10px" title="${esc(tr("common.close"))}" onclick="localStorage.setItem('fw_nopf','1');render()">✕</button><b>${esc(tr("warn.pf_t"))}</b> ${esc(tr("warn.pf_1"))}<br>Win+R → <code>sysdm.cpl</code> ${esc(tr("warn.pf_2"))}</div>`:"");
  renderSettings();renderJobs();
  $("btnStop").style.display=S.running?"inline-block":"none";
  // buttons are not blocked while working: new files queue up behind the current one
@@ -3544,13 +3738,30 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def zhmyh_at(port):
-    """Whether a Framewring is already running on this port."""
+def _user_id():
+    """Who runs this copy, as a short hash (other users of the PC can ask the ping, they must not learn the name)."""
+    import getpass
+    import hashlib
+    try:
+        who = "%s/%s" % (os.environ.get("USERDOMAIN") or "", getpass.getuser())
+    except Exception:
+        who = str(Path.home())
+    return hashlib.sha256(("framewring|" + who.lower()).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+USER_ID = _user_id()
+
+
+def zhmyh_at(port, uid=None):
+    """Whether OUR Framewring (this Windows user's) is already running on this port. Ports are shared by all users of
+    the PC: a copy of another user (fast user switching, Remote Desktop) is not ours - we take the next port."""
     import urllib.request
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open("http://127.0.0.1:%d/api/ping" % port, timeout=2) as r:
-            return json.loads(r.read(200).decode("utf-8", "replace")).get("app") == "Framewring"
+            d = json.loads(r.read(300).decode("utf-8", "replace"))
+        # an answer without "user" comes from a version before 1.0 (the same user, in practice)
+        return d.get("app") == "Framewring" and d.get("user") in (uid or USER_ID, None)
     except Exception:
         return False
 
@@ -3605,6 +3816,9 @@ def check_update():
         with _http_get(RELEASES_API) as r:
             rel = json.loads(r.read().decode("utf-8"))
         tag = str(rel.get("tag_name") or "")
+        if not re.fullmatch(r"[vV]?\d{1,4}(\.\d{1,4}){1,3}", tag):  # only a version number reaches the page
+            print(" update check: unexpected tag %r" % tag[:40])
+            return
         if rel.get("draft") or rel.get("prerelease") or _ver_tuple(tag) <= _ver_tuple(__version__):
             return
         ok = REPO_URL + "/releases/download/"
@@ -3620,6 +3834,15 @@ def check_update():
         print(" update check: %s" % e)
 
 
+def _later(secs, fn):
+    """Run fn in secs seconds in a daemon thread: it must not keep the process alive after the window is closed
+    (a slow update check used to keep it for ~20 s, and a new launch in that time did nothing)."""
+    tm = threading.Timer(secs, fn)
+    tm.daemon = True
+    tm.start()
+    return tm
+
+
 def _spawn_detached(cmd):
     """A process that will outlive us (the installer). Without a Job Object, detached from our console."""
     flags = NO_WINDOW | 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
@@ -3631,14 +3854,18 @@ def _spawn_detached(cmd):
 
 def install_update():
     """Download the installer of the new version, verify SHA-256 from SHA256SUMS.txt of the same release,
-    install silently over the top and restart. Settings, queue and history stay in %APPDATA%."""
+    install silently over the top and restart. Settings, queue and history stay in %APPDATA%.
+    One at a time: a double click must not start two downloads and two installers."""
+    with LOCK:
+        if UPDATE["state"] in ("download", "install"):
+            return
+        UPDATE.update(state="download", pct=0, err=None)
+
     def run():
         try:
             setup, sums = UPDATE["setup"], UPDATE["sums"]
             if install_kind() != "installer" or not setup or not sums:
                 raise UserError("upd.manual")
-            with LOCK:
-                UPDATE.update(state="download", pct=0, err=None)
             import hashlib
             import tempfile
             name = setup.rsplit("/", 1)[1]
@@ -3876,6 +4103,21 @@ def _style_titlebar():
         print(" titlebar: %s" % e)
 
 
+WINDOW_LOAD_TIMEOUT = 45  # seconds for the page to appear in the program window
+
+
+def _writable(d):
+    """The folder exists or can be created, and a file can be written in it."""
+    try:
+        Path(d).mkdir(parents=True, exist_ok=True)
+        f = Path(d) / (".write-test-%d" % os.getpid())
+        f.write_bytes(b"x")
+        f.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def run_window(url):
     """The program's own window on the Edge engine (WebView2). False - failed, we will open the browser."""
     if "--browser" in sys.argv or not IS_WIN:
@@ -3890,6 +4132,11 @@ def run_window(url):
     except Exception as e:
         print(tr("con.window_unavail", e=str(e)))
         return False
+    store = DATA_DIR / "webview"
+    if not _writable(store):  # e.g. a portable copy in a read-only folder: WebView2 would show an empty window
+        print(tr("con.window_failed", e="no write access to %s" % store))
+        return False
+    loaded, timed_out = threading.Event(), []
 
     def on_drop(e):  # files or folders dragged into the window
         try:
@@ -3901,6 +4148,7 @@ def run_window(url):
             print(" drop: %s" % ex)
 
     def on_loaded():
+        loaded.set()
         _style_titlebar()
         try:
             from webview.dom import DOMEventHandler
@@ -3923,8 +4171,20 @@ def run_window(url):
         win.events.loaded += on_loaded
         win.events.shown += _style_titlebar
         WINDOW["w"] = win
-        webview.start(gui="edgechromium", private_mode=False,
-                      storage_path=str(DATA_DIR / "webview"))
+
+        def watchdog():  # the page never loaded (WebView2 broken or blocked): close the empty window, use the browser
+            if not loaded.wait(WINDOW_LOAD_TIMEOUT) and WINDOW["w"] is win:
+                timed_out.append(True)
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+        threading.Thread(target=watchdog, daemon=True).start()
+        webview.start(gui="edgechromium", private_mode=False, storage_path=str(store))
+        if timed_out:
+            WINDOW["w"] = None
+            print(tr("con.window_failed", e="the page did not load in %d s" % WINDOW_LOAD_TIMEOUT))
+            return False
         return True
     except Exception as e:
         WINDOW["w"] = None
@@ -3964,7 +4224,7 @@ def main():
     threading.Thread(target=detect_caps, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=queue_saver, daemon=True).start()
-    threading.Timer(4.0, check_update).start()
+    _later(4.0, check_update)
     if not srv:
         print(tr("con.no_port"))
         sys.exit(1)
