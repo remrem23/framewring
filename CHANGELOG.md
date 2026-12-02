@@ -10,17 +10,80 @@ Each version is described in English first, then in Russian.
 
 ### English
 
-**First stable release.** Nothing new compared with 0.9.5 — the version number says that the 1.0 criteria are met:
-two weeks after 0.9.5 without a critical bug, automated tests (safe replacement of originals, history, real compression on the CPU)
-on every build on a clean Windows machine, modes not yet confirmed on real hardware marked *experimental*, the built-in update
-working, and the installer clean on VirusTotal.
+**First stable release.** The 1.0 criteria are met (two weeks after 0.9.5 without a reported critical bug, automated tests on
+every build, untested modes marked *experimental*, a working built-in update). Before the release four independent reviews went
+through the whole program; everything they found is fixed below, with new automated tests for each data-safety case.
+
+#### Fixed — your files
+- An existing file in the output folder is treated as an earlier result only if both the original and that file match what
+  was recorded after compression. Before, a different video with the same name (for example, a camera card reusing
+  `GH010001.MP4`) could be skipped as "already compressed" or overwritten. Now it gets a free name `name (2).mp4`; finished
+  results never overwrite a file that is not ours. Results of older versions and FAT32 drives after a daylight-saving change are still recognised.
+- Recovery after an interrupted replacement across two drives checks the copied file (size and SHA-256) before using it and
+  removes the compressed file only after the copy in the original's place is verified.
+- Replacement checks a result's real length even when the original has no duration in its header and no audio.
+- A running compression can no longer overwrite a file that a replacement has just put in place.
+- If the original changes while it is being compressed, the job ends with an error instead of a "done" result.
+- A Test's VMAF is used only for the same file it was made on.
+- A result noticeably shorter than the original (damaged or incomplete source) gets a note.
+- History is written in order and flushed to disk, so a power cut doesn't lose the last change.
+- Leftover temporary files of an interrupted replacement are no longer offered as sources; a chosen output folder named
+  `compressed` is never removed.
+
+#### Fixed — compression
+- Videos with no duration in the header (browser recordings, joined TS files): the duration is measured in the background;
+  the Test forecast and the progress are correct, or the forecast is shown as unknown.
+- RGB sources (some screen recorders, PNG/QuickTime Animation) keep their colours (BT.709 conversion and colour tags).
+- Test works for older QuickTime files whose audio can't be copied as is.
+- Audio with more than 8 channels is mixed down to 7.1 (with a note) instead of failing; multichannel audio gets a bitrate per channel.
+
+#### Fixed — launch, update, security
+- The app quits right away when its window is closed (it could stay in the background for up to ~20 s).
+- If an update fails to install, the previous version is started again; after updating an "all users" installation the app
+  starts as the user, not as administrator.
+- A blank window (WebView2 failed, read-only portable folder) falls back to the browser.
+- A second Windows user on the same PC can run the app.
+- Safer handling of release tags, update installs (no double download), Explorer calls and imported history files
+  (wrong field types, network paths are never touched).
+- README.txt: how to keep your data when you move to a new portable zip; a note that an update replaces your own FFmpeg.
 
 ### Русский
 
-**Первый стабильный выпуск.** По сравнению с 0.9.5 ничего нового — номер версии говорит о том, что выполнены условия 1.0:
-две недели после 0.9.5 без критических ошибок, автотесты (безопасная замена оригиналов, история, настоящее сжатие на процессоре)
-при каждой сборке на чистой Windows, режимы, ещё не подтверждённые на реальном железе, помечены как «экспериментальные»,
-встроенное обновление работает, установщик чистый на VirusTotal.
+**Первый стабильный выпуск.** Условия 1.0 выполнены (две недели после 0.9.5 без сообщений о критических ошибках, автотесты при
+каждой сборке, непроверенные режимы помечены как «экспериментальные», встроенное обновление работает). Перед выпуском всю
+программу прошли четыре независимые проверки; всё найденное исправлено (ниже), на каждый случай с данными — новые автотесты.
+
+#### Исправлено — твои файлы
+- Существующий файл в папке результата считается прежним результатом, только если и оригинал, и этот файл совпадают с тем,
+  что записано после сжатия. Раньше другое видео с тем же именем (например, карта камеры с тем же `GH010001.MP4`) могло
+  пропуститься как «уже сжато» или быть перезаписано. Теперь оно получает свободное имя `имя (2).mp4`; готовый результат
+  никогда не перезаписывает чужой файл. Результаты старых версий и флешки FAT32 после перехода на летнее время узнаются.
+- Восстановление после прерванной замены между двумя дисками проверяет скопированный файл (размер и SHA-256) и удаляет
+  сжатый файл только после проверки копии на месте оригинала.
+- Замена проверяет настоящую длину результата, даже если у оригинала нет длительности в заголовке и нет звука.
+- Идущее сжатие больше не может перезаписать файл, который только что поставила замена.
+- Если оригинал меняется во время сжатия, задача завершается ошибкой, а не «готово».
+- VMAF «Теста» учитывается только для того же файла, на котором он сделан.
+- Результат заметно короче оригинала (повреждённый или недописанный файл) получает пометку.
+- История записывается по порядку и сбрасывается на диск — внезапное выключение не теряет последнее изменение.
+- Временные файлы прерванной замены больше не предлагаются как исходники; выбранная папка вывода с именем `compressed` не удаляется.
+
+#### Исправлено — сжатие
+- Видео без длительности в заголовке (записи из браузера, склеенные TS): длительность измеряется в фоне; прогноз «Теста» и
+  прогресс верные, либо прогноз честно помечен как неизвестный.
+- RGB-исходники (часть программ записи экрана, PNG/QuickTime Animation) сохраняют цвета (преобразование BT.709 и теги цвета).
+- «Тест» работает на старых файлах QuickTime, звук которых нельзя скопировать как есть.
+- Звук больше чем на 8 каналов сводится к 7.1 (с пометкой), а не роняет задачу; многоканальному звуку — битрейт по числу каналов.
+
+#### Исправлено — запуск, обновление, безопасность
+- Программа сразу завершается при закрытии окна (раньше могла до ~20 с оставаться в фоне).
+- Если обновление не установилось, снова запускается прежняя версия; после обновления установки «для всех» программа
+  запускается от имени пользователя, а не администратора.
+- Пустое окно (сбой WebView2, портабл в папке только для чтения) — откат в браузер.
+- Второй пользователь Windows на том же компьютере может запустить программу.
+- Надёжнее обработка меток релизов, установки обновления (без двойной загрузки), вызова Проводника и импортированной истории
+  (неверные поля, сетевые пути не трогаются).
+- README.txt: как сохранить данные при переходе на новый портабл-архив; обновление заменяет своё FFmpeg.
 
 ## [0.9.5] — 2026-11-13
 
