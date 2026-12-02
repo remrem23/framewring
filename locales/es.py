@@ -354,6 +354,8 @@ STRINGS = {
                           "está usando). El resultado es «{name}»: cámbiale el nombre manualmente y quita «.part».",
     "note.space_tight": "Queda poco espacio en disco ({free} GB libres): si se agota, la compresión se detendrá.",
     "test.forecast_unknown": "Sin estimación para el archivo completo: el archivo no indica su duración.",
+    "note.downmix": "Pista de audio {n}: {ch} canales se mezclaron a 7.1 (8 canales); algunos canales se mezclan con otros o se pierden.",
+    "rep.w.downmix": "pista de audio {n}: {a} canales en el original, {b} en el archivo comprimido (algunos canales mezclados o perdidos)",
     "note.image_subs": "El original tiene subtítulos en formato de imagen ({codecs}) y MP4 no los admite. "
                        "Si los necesitas, conserva el original.",
     "note.interrupted": "La sesión anterior se cerró mientras se comprimía este archivo: empezará desde cero.",

@@ -360,6 +360,8 @@ STRINGS = {
                           "entfernen Sie „.part“.",
     "note.space_tight": "Speicherplatz knapp ({free} GB frei): Wenn er ausgeht, bricht die Komprimierung ab.",
     "test.forecast_unknown": "Keine Prognose für die ganze Datei: Die Dauer ist in der Datei nicht gespeichert.",
+    "note.downmix": "Tonspur {n}: {ch} Kanäle wurden auf 7.1 (8 Kanäle) heruntergemischt, einige Kanäle sind in andere gemischt oder entfallen.",
+    "rep.w.downmix": "Tonspur {n}: {a} Kanäle im Original, {b} in der komprimierten Datei (einige Kanäle heruntergemischt oder entfallen)",
     "note.image_subs": "Das Original enthält bildbasierte Untertitel ({codecs}): MP4 unterstützt sie nicht. "
                        "Wenn Sie sie brauchen, behalten Sie das Original.",
     "note.interrupted": "Die letzte Sitzung wurde während der Komprimierung dieser Datei beendet: Sie wird "

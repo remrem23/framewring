@@ -527,18 +527,19 @@ def _ts_joined(path, samples=16, chunk=256 * 1024):
         return True
     if len(pts) < samples // 2:
         return True
-    rates = []
-    for (p0, a), (p1, b) in zip(pts, pts[1:]):
+    steps = []
+    for (_, a), (_, b) in zip(pts, pts[1:]):
         d = b - a
         if d < -2 ** 32:  # the 33-bit counter wrapped around: the time went on
             d += 2 ** 33
         if d < -90000:  # back by more than a second: timestamps start over
             return True
-        if p1 > p0:
-            rates.append(max(d, 0) / float(p1 - p0))
-    rates.sort()
-    med = rates[len(rates) // 2] if rates else 0
-    return med <= 0 or rates[-1] > med * 8  # a jump of hours between neighbouring places: pieces of different times
+        steps.append(d)
+    med = sorted(steps)[len(steps) // 2]
+    # A jump forward between two neighbouring places: pieces recorded at different times. Only a jump of half an
+    # hour and more, far above the usual step: in a VBR file a long still scene takes few bytes, so one step
+    # between samples can legitimately cover minutes (a bitrate ratio alone gave false alarms there).
+    return any(d > max(med * 8, 1800 * 90000) for d in steps)
 
 
 def _ts_first_pts(buf):
@@ -767,9 +768,14 @@ def add_path(p):
             busy.add(_norm(f))
             new.append(job)
 
-    def do_probe(job):
+    def do_probe(job, measure=False):
         try:
-            info = probe_cached(job["path"], measure=True)
+            info = probe_cached(job["path"], measure=measure)
+            if info.get("dur_check") and not measure:
+                # the duration has to be measured by a full pass (up to minutes on a large file): in the background,
+                # the job stays "probing" and cannot be started until then
+                threading.Thread(target=do_probe, args=(job, True), daemon=True).start()
+                return
             with LOCK:
                 job["info"] = info
                 if job["status"] == "probing":
@@ -850,6 +856,14 @@ def aac_kbps(channels):
     return 192 if ch <= 2 else min(512, 64 * ch)
 
 
+def downmixed(job, s):
+    """Audio tracks that are cut down to 8 channels: [(track number from 1, channels in the original)]."""
+    if audio_args(job, s) == ["-c:a", "copy"]:
+        return []
+    return [(i + 1, t["channels"]) for i, t in enumerate((job["info"] or {}).get("audio", []))
+            if (t.get("channels") or 0) > 8]
+
+
 def audio_args(job, s):
     tracks = (job["info"] or {}).get("audio", [])
     codecs = {a["codec"] for a in tracks}
@@ -906,8 +920,8 @@ def probe_cached(path, measure=False):
         info = probe(path)
     if measure and info.get("dur_check"):
         d = measure_duration(path)
-        info = dict(info, dur_check=False)
-        if d > 0:
+        if d > 0:  # a failure is not remembered: the next time it is measured again
+            info = dict(info, dur_check=False)
             if not info["bitrate"] or abs(d - info["duration"]) > d * 0.02:  # the header bitrate came from the wrong duration
                 info["bitrate"] = int(st.st_size * 8 / d)
             info["duration"] = d
@@ -1677,6 +1691,10 @@ def encode(job, s, src, dst, total, phase, extra, subs=False):
         t0 = time.time()
         ok, err, _ = run_ffmpeg(args, job, total, phase, s)
         took = time.time() - t0
+        if ok:
+            for n, ch in downmixed(job, s):  # 5.1.4, 7.1.4, 16 channels...: the height/extra channels do not survive
+                with LOCK:
+                    add_note(job, M("note.downmix", n=n, ch=ch))
         if ok or err == "cancel" or not isinstance(err, str) or not MEM_ERR.search(err):
             return ok, err, took
         if s["preset"] != "av1":
@@ -2288,6 +2306,14 @@ def _check_entry(h):
             codec = ""
     if codec in EDIT_CODECS:
         c["warn"].append(M("rep.w.edit", codec=codec))
+    try:  # audio with more than 8 channels was mixed down to 7.1 (only then the compressed file is read)
+        sa = [a.get("channels") or 0 for a in probe_cached(src).get("audio", [])]
+        oa = [a.get("channels") or 0 for a in probe(o).get("audio", [])] if any(x > 8 for x in sa) else []
+        for n, (a, b) in enumerate(zip(sa, oa), 1):
+            if b < a:
+                c["warn"].append(M("rep.w.downmix", n=n, a=a, b=b))
+    except Exception:
+        pass
     sc, oc = stream_counts(src), stream_counts(o)
     if sc and oc:
         for kind, k in (("video", "rep.w.lost_video"), ("subtitle", "rep.w.lost_subs"),
@@ -2351,7 +2377,7 @@ def _replace_one(key, item):
         _set_hist(key, verify_failed=True)
         raise _ItemError(M("verify.hash"))
     item["pct"] = 0
-    bad = verify_output(out, probe_cached(str(src)), item, src_path=str(src))
+    bad = verify_output(out, probe_cached(str(src), measure=True), item, src_path=str(src))  # measured duration (joined TS)
     if bad:
         _set_hist(key, verify_failed=True)
         raise _ItemError(bad)
