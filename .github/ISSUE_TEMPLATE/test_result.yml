@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: Framewring version / Версия Framewring
-      placeholder: "1.0.1 (installer)"
+      placeholder: "1.0.2 (installer)"
     validations:
       required: true
   - type: input

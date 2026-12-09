@@ -29,4 +29,4 @@ body:
     id: version
     attributes:
       label: Framewring version, if relevant / Версия Framewring, если это важно
-      placeholder: "1.0.1 (installer / portable / source)"
+      placeholder: "1.0.2 (installer / portable / source)"

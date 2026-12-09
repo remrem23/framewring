@@ -26,7 +26,7 @@ from pathlib import Path
 
 import i18n
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 APP_NAMES = i18n.APP_NAMES  # window title (Russian name / plain name)
 REPO_URL = "https://github.com/remrem23/framewring"  # official page of the program
 DONATE_URL = REPO_URL + "/blob/main/DONATE.md"
