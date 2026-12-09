@@ -84,8 +84,10 @@ VMAF in the test: 95+ — practically indistinguishable, 92–95 — very good, 
 **Encoding speed** — **Thorough** gives a slightly smaller file but takes 1.5–2× longer.
 For **CPU · AV1** it uses SVT-AV1 preset 4: on a 1080p test the file was ~16% smaller than with **Normal** at ~1.7× the time.
 
-**Audio** — copied losslessly by default (it weighs almost nothing). If the audio format does not fit into MP4, it is re-encoded to AAC 192 kbps;
-you can also force AAC.
+**Audio** — copied losslessly by default (it weighs almost nothing), track by track. Only a track most players can't play
+from MP4 (DTS, TrueHD, PCM) is re-encoded to AAC (192 kbps for stereo, more for multichannel); you can also force AAC for every track.
+**For home theater (Dolby)** — for a receiver connected through the TV's ARC or optical, which often gets multichannel AAC as
+stereo: such tracks become AC3 640 kbps instead (7.1 is mixed down to 5.1), mono and stereo stay AAC, the rest is still copied.
 
 **Output folder** — empty means a `compressed` subfolder next to each original. You can set one common folder instead.
 
@@ -390,8 +392,11 @@ VMAF в тесте: 95+ — разницу практически не отли�
 **Скорость кодирования** — «Тщательно» даёт чуть меньший файл, но занимает в 1,5–2 раза больше времени.
 Для «Процессор · AV1» это пресет 4 у SVT-AV1: на тесте 1080p файл вышел примерно на 16% меньше, чем с «Обычно», а времени ушло примерно в 1,7 раза больше.
 
-**Звук** — по умолчанию копируется без потерь (почти ничего не весит). Если формат звука не помещается в MP4, он пережимается
-в AAC 192 кбит/с; можно и принудительно выбрать AAC.
+**Звук** — по умолчанию копируется без потерь (почти ничего не весит), по каждой дорожке отдельно. В AAC пережимается только
+дорожка, которую из MP4 почти ничего не играет (DTS, TrueHD, PCM): 192 кбит/с для стерео, больше для многоканальной; можно
+и принудительно пережать в AAC все дорожки. **Для домашнего кинотеатра (Dolby)** — для ресивера, подключённого через ARC
+телевизора или оптику, который многоканальный AAC часто получает как стерео: такие дорожки становятся AC3 640 кбит/с
+(7.1 сводится в 5.1), моно и стерео остаются AAC, остальное по-прежнему копируется.
 
 **Куда сохранять** — пусто = подпапка `compressed` рядом с каждым оригиналом. Можно указать одну общую папку.
 

@@ -38,7 +38,7 @@ STRINGS = {
     "set.speed": "Velocidade de codificação",
     "set.speed_hint": "“Minucioso” gera um arquivo um pouco menor, mas leva 1,5–2× mais tempo.",
     "set.audio": "Áudio",
-    "set.audio_hint": "O áudio copiado quase não ocupa espaço, então não vale a pena recodificá-lo.",
+    "set.audio_hint": "O áudio copiado quase não ocupa espaço, então não vale a pena recodificá-lo. “Para home theater”: faixas DTS, TrueHD e PCM multicanal viram AC3 (até 5.1) em vez de AAC, para que o receiver receba som surround pelo ARC da TV ou pela saída óptica.",
     "set.outdir": "Pasta de saída",
     "set.outdir_ph": "Vazio = subpasta “compressed” ao lado do original",
     "set.lowprio": "Baixa prioridade (você pode continuar usando o PC)",
@@ -57,6 +57,7 @@ STRINGS = {
     "speed.fast": "Mais rápido",
     "audio.auto": "Copiar sem perdas",
     "audio.aac": "Recodificar em AAC 192",
+    "audio.dolby": "Para home theater (Dolby)",
     "preset.recommended": " · recomendado",
     "preset.unavailable": "Indisponível: {why}",
     "preset.experimental": " · experimental",
@@ -359,8 +360,10 @@ STRINGS = {
     "note.space_tight": "Pouco espaço em disco ({free} GB livres): se acabar, a compressão será interrompida.",
     "test.forecast_unknown": "Sem previsão para o arquivo inteiro: a duração não está registrada no arquivo.",
     "note.downmix": "Faixa de áudio {n}: {ch} canais foram mixados para 7.1 (8 canais); alguns canais foram mesclados a outros ou perdidos.",
+    "note.downmix_51": "Faixa de áudio {n}: o AC3 comporta no máximo 5.1, por isso {ch} canais foram mixados para 5.1 (6 canais); alguns canais foram mesclados a outros.",
     "rep.w.downmix": "faixa de áudio {n}: {a} canais no original, {b} no arquivo comprimido (alguns canais mixados ou perdidos)",
-    "note.audio_aac": "A faixa de áudio {n} ({codec}) não cabe no MP4 como está, por isso foi recodificada em AAC.",
+    "note.audio_aac": "A faixa de áudio {n} ({codec}) foi recodificada em AAC: a maioria dos players não reproduz esse formato a partir de um MP4.",
+    "note.audio_dolby": "A faixa de áudio {n} ({codec}) foi recodificada em {fmt} para home theater: a maioria dos players não reproduz esse formato a partir de um MP4.",
     "note.image_subs": "O original tem legendas em formato de imagem ({codecs}), que o MP4 não suporta. "
                        "Se precisar delas, mantenha o original.",
     "note.interrupted": "A sessão anterior foi fechada enquanto este arquivo era comprimido: ele recomeçará "

@@ -39,7 +39,7 @@ STRINGS = {
     "set.speed": "Kodiergeschwindigkeit",
     "set.speed_hint": "„Gründlich“ erzeugt eine etwas kleinere Datei, dauert aber 1,5–2× länger.",
     "set.audio": "Audio",
-    "set.audio_hint": "Kopierter Ton braucht kaum Platz, ein Neukodieren lohnt sich daher nicht.",
+    "set.audio_hint": "Kopierter Ton braucht kaum Platz, ein Neukodieren lohnt sich daher nicht. „Für Heimkino“: mehrkanalige DTS-, TrueHD- und PCM-Spuren werden zu AC3 (bis 5.1) statt AAC, damit ein AV-Receiver über ARC des Fernsehers oder optisch Surround-Ton bekommt.",
     "set.outdir": "Zielordner",
     "set.outdir_ph": "Leer = Unterordner „compressed“ neben dem Original",
     "set.lowprio": "Niedrige Priorität (PC bleibt nutzbar)",
@@ -58,6 +58,7 @@ STRINGS = {
     "speed.fast": "Schneller",
     "audio.auto": "Verlustfrei kopieren",
     "audio.aac": "Neu kodieren (AAC 192)",
+    "audio.dolby": "Für Heimkino (Dolby)",
     "preset.recommended": " · empfohlen",
     "preset.unavailable": "Nicht verfügbar: {why}",
     "preset.experimental": " · experimentell",
@@ -365,8 +366,10 @@ STRINGS = {
     "note.space_tight": "Speicherplatz knapp ({free} GB frei): Wenn er ausgeht, bricht die Komprimierung ab.",
     "test.forecast_unknown": "Keine Prognose für die ganze Datei: Die Dauer ist in der Datei nicht gespeichert.",
     "note.downmix": "Tonspur {n}: {ch} Kanäle wurden auf 7.1 (8 Kanäle) heruntergemischt, einige Kanäle sind in andere gemischt oder entfallen.",
+    "note.downmix_51": "Tonspur {n}: AC3 fasst höchstens 5.1, daher wurden {ch} Kanäle auf 5.1 (6 Kanäle) heruntergemischt, einige Kanäle sind in andere gemischt.",
     "rep.w.downmix": "Tonspur {n}: {a} Kanäle im Original, {b} in der komprimierten Datei (einige Kanäle heruntergemischt oder entfallen)",
-    "note.audio_aac": "Tonspur {n} ({codec}) passt nicht unverändert in MP4 und wurde daher in AAC neu kodiert.",
+    "note.audio_aac": "Tonspur {n} ({codec}) wurde in AAC neu kodiert: Die meisten Player können dieses Format aus MP4 nicht abspielen.",
+    "note.audio_dolby": "Tonspur {n} ({codec}) wurde fürs Heimkino in {fmt} neu kodiert: Die meisten Player können dieses Format aus MP4 nicht abspielen.",
     "note.image_subs": "Das Original enthält bildbasierte Untertitel ({codecs}): MP4 unterstützt sie nicht. "
                        "Wenn Sie sie brauchen, behalten Sie das Original.",
     "note.interrupted": "Die letzte Sitzung wurde während der Komprimierung dieser Datei beendet: Sie wird "
