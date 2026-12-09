@@ -6,6 +6,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [Sem
 Detailed development history with measurements: [DEVLOG.md](DEVLOG.md).
 Each version is described in English first, then in Russian.
 
+## [Unreleased]
+
+### English
+
+#### Changed
+- Audio is decided track by track. A track MP4 can hold as it is (AAC, AC3, E-AC3, FLAC, Opus, MP3, ALAC) is copied without
+  changes; only a track MP4 can't hold (DTS, TrueHD, PCM and the like) is re-encoded to AAC, and the job gets a note saying
+  which track and why. Before, one such track made every audio track go to AAC. Audio set to "AAC" in the settings still
+  re-encodes everything.
+
+#### Fixed
+- Names of audio and subtitle tracks (for example "Director's commentary") are kept in the result: they are written as the
+  MP4 track (handler) name, the one players and tools read. Languages and the default / forced flags stay as before.
+
+### Русский
+
+#### Изменено
+- Звук решается по каждой дорожке отдельно. Дорожка, которую MP4 принимает как есть (AAC, AC3, E-AC3, FLAC, Opus, MP3, ALAC),
+  копируется без изменений; в AAC пережимается только дорожка, которую MP4 не принимает (DTS, TrueHD, PCM и т.п.), и у задачи
+  появляется пометка — какая дорожка и почему. Раньше одна такая дорожка заставляла пережать в AAC весь звук. Если в настройках
+  звук «AAC», пережимается всё, как и раньше.
+
+#### Исправлено
+- Названия звуковых дорожек и субтитров (например, «Комментарии режиссёра») сохраняются в результате: они записываются
+  как имя дорожки MP4 (handler), которое читают плееры и программы. Языки и флаги «по умолчанию» / «принудительные» — как раньше.
+
 ## [1.0.0] — 2026-12-02
 
 ### English

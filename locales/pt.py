@@ -360,6 +360,7 @@ STRINGS = {
     "test.forecast_unknown": "Sem previsão para o arquivo inteiro: a duração não está registrada no arquivo.",
     "note.downmix": "Faixa de áudio {n}: {ch} canais foram mixados para 7.1 (8 canais); alguns canais foram mesclados a outros ou perdidos.",
     "rep.w.downmix": "faixa de áudio {n}: {a} canais no original, {b} no arquivo comprimido (alguns canais mixados ou perdidos)",
+    "note.audio_aac": "A faixa de áudio {n} ({codec}) não cabe no MP4 como está, por isso foi recodificada em AAC.",
     "note.image_subs": "O original tem legendas em formato de imagem ({codecs}), que o MP4 não suporta. "
                        "Se precisar delas, mantenha o original.",
     "note.interrupted": "A sessão anterior foi fechada enquanto este arquivo era comprimido: ele recomeçará "

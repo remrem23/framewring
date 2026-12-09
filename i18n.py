@@ -368,6 +368,7 @@ RU = {
     "test.forecast_unknown": "Прогноз для всего файла неизвестен: в файле не записана длительность.",
     "note.downmix": "Звуковая дорожка {n}: {ch} каналов сведены в 7.1 (8 каналов) — часть каналов смешана с другими или потеряна.",
     "rep.w.downmix": "звуковая дорожка {n}: в оригинале каналов {a}, в сжатом файле {b} — часть каналов сведена или потеряна",
+    "note.audio_aac": "Звуковая дорожка {n} ({codec}) не помещается в MP4 как есть — она пережата в AAC.",
     "note.image_subs": "В оригинале есть субтитры-картинки ({codecs}): в MP4 они не переносятся. "
                        "Если нужны, не удаляй оригинал.",
     "note.interrupted": "Прошлый сеанс закрылся во время сжатия этого файла: начнётся заново.",
@@ -772,6 +773,7 @@ EN = {
     "test.forecast_unknown": "No forecast for the whole file: its duration is not recorded in the file.",
     "note.downmix": "Audio track {n}: {ch} channels were mixed down to 7.1 (8 channels), some channels are mixed into others or dropped.",
     "rep.w.downmix": "audio track {n}: {a} channels in the original, {b} in the compressed file (some channels are mixed down or dropped)",
+    "note.audio_aac": "Audio track {n} ({codec}) can't go into MP4 as it is, so it was re-encoded to AAC.",
     "note.image_subs": "The original has image-based subtitles ({codecs}): MP4 can't carry them. "
                        "If you need them, keep the original.",
     "note.interrupted": "The previous session closed while this file was compressing: it will start over.",
