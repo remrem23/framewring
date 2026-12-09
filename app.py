@@ -480,7 +480,7 @@ def probe(path):
     d = json.loads(r.stdout)
     fmt = d.get("format", {})
     info = {"duration": float(fmt.get("duration") or 0), "bitrate": int(fmt.get("bit_rate") or 0),
-            "vcodec": "", "width": 0, "height": 0, "fps": 0, "vbitrate": 0, "audio": [], "subs": [],
+            "vcodec": "", "width": 0, "height": 0, "fps": 0, "vbitrate": 0, "audio": [], "subs": [], "sub_titles": [],
             "interlaced": False, "pix_fmt": "", "color_trc": "", "pv": PROBE_VER}
     for s in d.get("streams", []):
         if s.get("codec_type") == "video" and not info["vcodec"] and s.get("disposition", {}).get("attached_pic", 0) == 0:
@@ -499,9 +499,11 @@ def probe(path):
                 info["duration"] = float(s.get("duration") or 0)
         elif s.get("codec_type") == "subtitle":
             info["subs"].append(s.get("codec_name", ""))
+            info["sub_titles"].append(_track_title(s))
         elif s.get("codec_type") == "audio":
             info["audio"].append({"codec": s.get("codec_name", ""), "channels": s.get("channels", 0),
-                                  "rate": int(s.get("sample_rate") or 0), "bitrate": int(s.get("bit_rate") or 0)})
+                                  "rate": int(s.get("sample_rate") or 0), "bitrate": int(s.get("bit_rate") or 0),
+                                  "title": _track_title(s)})
     if not info["vcodec"]:
         raise UserError("err.no_video")
     # No duration in the header: a browser recording (MediaRecorder WebM is written as a stream). Joined TS
@@ -509,6 +511,12 @@ def probe(path):
     # Both are measured by a pass over the packets (probe_cached), otherwise the forecast and progress are wrong.
     info["dur_check"] = info["duration"] <= 0 or ("mpegts" in (fmt.get("format_name") or "") and _ts_joined(path))
     return info
+
+
+def _track_title(s):
+    """Name of an audio / subtitle track: "title" (MKV and most containers), "name" (MP4 user data)."""
+    tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
+    return str(tags.get("title") or tags.get("name") or "").strip()
 
 
 def _ts_joined(path, samples=16, chunk=256 * 1024):
@@ -940,26 +948,52 @@ def aac_kbps(channels):
     return 192 if ch <= 2 else min(512, 64 * ch)
 
 
+def reencoded_audio(job, s):
+    """Audio tracks that are re-encoded to AAC: [(index from 0, track)]. Audio "AAC" in the settings: all of them;
+    otherwise only the tracks whose format MP4 cannot take as it is (DTS, TrueHD, PCM...), the rest are copied."""
+    return [(i, t) for i, t in enumerate((job["info"] or {}).get("audio", []))
+            if s.get("audio") == "aac" or t.get("codec") not in COPYABLE_AUDIO]
+
+
 def downmixed(job, s):
     """Audio tracks that are cut down to 8 channels: [(track number from 1, channels in the original)]."""
-    if audio_args(job, s) == ["-c:a", "copy"]:
-        return []
-    return [(i + 1, t["channels"]) for i, t in enumerate((job["info"] or {}).get("audio", []))
-            if (t.get("channels") or 0) > 8]
+    return [(i + 1, t["channels"]) for i, t in reencoded_audio(job, s) if (t.get("channels") or 0) > 8]
 
 
 def audio_args(job, s):
+    """Each audio track on its own: copied as it is when MP4 can hold it, otherwise AAC (see reencoded_audio)."""
     tracks = (job["info"] or {}).get("audio", [])
-    codecs = {a["codec"] for a in tracks}
-    if s.get("audio") != "aac" and (not codecs or codecs <= COPYABLE_AUDIO):
+    enc = dict(reencoded_audio(job, s))
+    if not enc:
         return ["-c:a", "copy"]
-    if not tracks:
-        return ["-c:a", "aac", "-b:a", "192k"]
-    a = ["-c:a", "aac"]
+    a = []
     for i, t in enumerate(tracks):
+        if i not in enc:
+            a += ["-c:a:%d" % i, "copy"]
+            continue
+        a += ["-c:a:%d" % i, "aac"]
         if (t.get("channels") or 0) > 8:  # the AAC encoder takes at most 8 channels (7.1): downmix
             a += ["-ac:a:%d" % i, "8"]
         a += ["-b:a:%d" % i, "%dk" % aac_kbps(t.get("channels"))]
+    return a
+
+
+def title_args(info, subs):
+    """Track names into MP4. ffmpeg writes "title" only as the "name" user data, while many players and tools read
+    the handler name, which would stay "SoundHandler". Both are written. Output numbering: audio as in the
+    original (all of it is mapped), subtitles counted among the text ones that go in (sub_args)."""
+    a = []
+    for i, t in enumerate(info.get("audio") or []):
+        if t.get("title"):
+            a += ["-metadata:s:a:%d" % i, "handler_name=" + t["title"]]
+    if subs:
+        titles = info.get("sub_titles") or []
+        k = 0
+        for i, c in enumerate(info.get("subs") or []):
+            if c in TEXT_SUBS:
+                if i < len(titles) and titles[i]:
+                    a += ["-metadata:s:s:%d" % k, "handler_name=" + titles[i]]
+                k += 1
     return a
 
 
@@ -989,7 +1023,7 @@ SCAN = {"running": False, "cancel": False, "phase": "", "dirs": 0, "cur": "", "c
         "results": [], "ver": 0, "error": "", "finished": False, "skipped_cloud": 0, "method": [], "t0": 0,
         "took": 0, "ev_missing": False}
 PROBE_CACHE = {}
-PROBE_VER = 2  # entries of older versions (without pix_fmt / duration check) are probed again
+PROBE_VER = 3  # entries of older versions (without pix_fmt / duration check / track titles) are probed again
 
 
 def probe_cached(path, measure=False):
@@ -1770,12 +1804,16 @@ def encode(job, s, src, dst, total, phase, extra, subs=False):
         args = pre + ["-i", src, "-map", "0:V:0", "-map", "0:a?"] + (sub_args(info) if subs else []) + \
             (["-vf", ",".join(vf)] if vf else []) + \
             video_args(s["preset"], s["quality"], s["speed"], lp) + color_args(info) + ["-fps_mode", "passthrough"] + \
-            audio_args(job, s) + extra + \
+            audio_args(job, s) + title_args(info, subs) + extra + \
             ["-progress", "pipe:1", "-nostats", dst]
         t0 = time.time()
         ok, err, _ = run_ffmpeg(args, job, total, phase, s)
         took = time.time() - t0
         if ok:
+            if s.get("audio") != "aac":  # AAC chosen in the settings: nothing to explain
+                for i, t in reencoded_audio(job, s):
+                    with LOCK:
+                        add_note(job, M("note.audio_aac", n=i + 1, codec=t.get("codec") or "?"))
             for n, ch in downmixed(job, s):  # 5.1.4, 7.1.4, 16 channels...: the height/extra channels do not survive
                 with LOCK:
                     add_note(job, M("note.downmix", n=n, ch=ch))

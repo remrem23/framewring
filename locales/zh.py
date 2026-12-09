@@ -353,6 +353,7 @@ STRINGS = {
     "test.forecast_unknown": "无法预计整个文件：文件中未记录时长。",
     "note.downmix": "音轨 {n}：{ch} 个声道已混缩为 7.1（8 个声道），部分声道被混入其他声道或丢失。",
     "rep.w.downmix": "音轨 {n}：原文件 {a} 个声道，压缩后的文件 {b} 个（部分声道被混缩或丢失）",
+    "note.audio_aac": "音轨 {n}（{codec}）无法原样放入 MP4，已重新编码为 AAC。",
     "note.image_subs": "原文件包含图形字幕（{codecs}）：MP4 无法容纳这类字幕。"
                        "如果需要，请保留原文件。",
     "note.interrupted": "上次程序在压缩此文件时被关闭，将从头开始。",
