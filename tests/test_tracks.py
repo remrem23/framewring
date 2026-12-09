@@ -1,6 +1,7 @@
 """Audio and subtitle tracks (FW-031). Each audio track is decided on its own: what MP4 can hold (AAC, AC3, FLAC...)
 is copied byte for byte, only DTS / TrueHD / PCM and the like are re-encoded to AAC, with a note saying which and why.
-Audio "AAC" in the settings re-encodes everything, as before. Track names (title) of audio and subtitles reach the MP4
+Audio "AAC" in the settings re-encodes everything, as before. Audio "For home theater (Dolby)" (FW-033) re-encodes the
+same tracks, but multichannel ones to AC3 640k (more than 6 channels mixed down to 5.1), mono / stereo to AAC. Track names (title) of audio and subtitles reach the MP4
 as the handler name that players show; languages and the default / forced flags stay as they were.
 CPU mode (x265), generated clips only. The replace scenario sends its own test file to the Recycle Bin."""
 import json
@@ -23,7 +24,7 @@ def path(name):
 
 def streams(p, sel):
     a = [app.FFPROBE, "-v", "error", "-select_streams", sel, "-show_entries",
-         "stream=codec_name,channels:stream_tags:stream_disposition=default,forced", "-of", "json", p]
+         "stream=codec_name,channels,channel_layout,bit_rate:stream_tags:stream_disposition=default,forced", "-of", "json", p]
     r = subprocess.run(a, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return json.loads(r.stdout.decode("utf-8") or "{}").get("streams") or []
 
@@ -54,7 +55,7 @@ def add(p, limit=120):
 
 def compress(p, **kw):
     j = add(p)
-    j["status"] = "running"
+    j["status"], j["error"], j["note"] = "running", "", ""  # as the app starts a job (a tested one is reused)
     app.do_full(j, t.settings(**kw))
     return j
 
@@ -183,5 +184,76 @@ check("4f titles: image subtitles skipped in the numbering",
              "-metadata:s:s:1", "handler_name=Signs"], ta)
 check("4g titles: no subtitle names when subtitles are not carried (Test)",
       app.title_args(info, False) == ["-metadata:s:a:0", "handler_name=Main"])
+aa = app.audio_args(job_of(("aac", 6), ("dts", 6), ("truehd", 8), ("pcm_s16le", 2), ("dts", 3), ("eac3", 8)),
+                    {"audio": "dolby"})
+check("4h 'Dolby': copyable copied, DTS 5.1 -> AC3 640k, TrueHD 7.1 -> AC3 5.1 640k, PCM stereo -> AAC 192k, DTS 3.0 "
+      "-> AC3 640k", aa == ["-c:a:0", "copy", "-c:a:1", "ac3", "-b:a:1", "640k", "-c:a:2", "ac3", "-ac:a:2", "6",
+                            "-b:a:2", "640k", "-c:a:3", "aac", "-b:a:3", "192k", "-c:a:4", "ac3", "-b:a:4", "640k",
+                            "-c:a:5", "copy"], aa)
+aa = app.audio_args(job_of(("ac3", 6), ("flac", 8)), {"audio": "dolby"})
+check("4i 'Dolby' with nothing to re-encode: one plain copy", aa == ["-c:a", "copy"], aa)
+d = app.downmixed(job_of(("truehd", 8), ("pcm_s16le", 12), ("dts", 6), ("opus", 12)), {"audio": "dolby"})
+check("4j 'Dolby': downmix for re-encoded tracks above 6 channels", d == [(1, 8), (2, 12)], d)
+cs = app.clean_settings({"audio": "dolby"}), app.clean_settings({"audio": "dts"}), app.clean_settings({"audio": "aac"})
+check("4k settings: 'dolby' is kept, unknown values dropped, old ones still read", cs == ({"audio": "dolby"}, {},
+                                                                                       {"audio": "aac"}), cs)
+
+# ---- 5. "For home theater (Dolby)": DTS 5.1, PCM 7.1, TrueHD 5.1, PCM stereo + AC3 / FLAC / AAC that are copied --
+c5 = path("dolby.mkv")
+ff(*VID, *[x for f in (440, 470, 500, 530, 560, 590, 620) for x in ("-f", "lavfi", "-i", "sine=f=%d:d=3" % f)],
+   "-map", "0", *[x for k in range(1, 8) for x in ("-map", str(k))], *X264, "-strict", "-2",
+   "-c:a:0", "dca", "-ac:a:0", "6", "-c:a:1", "pcm_s24le", "-ac:a:1", "8", "-c:a:2", "truehd", "-ac:a:2", "6",
+   "-c:a:3", "pcm_s16le", "-ac:a:3", "2", "-c:a:4", "ac3", "-ac:a:4", "6", "-c:a:5", "flac", "-ac:a:5", "2",
+   "-c:a:6", "aac", "-ac:a:6", "2",
+   "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=DTS 5.1",
+   "-metadata:s:a:1", "language=rus", "-metadata:s:a:1", "title=Русский 7.1",
+   "-metadata:s:a:2", "language=jpn", "-metadata:s:a:2", "title=TrueHD",
+   "-metadata:s:a:3", "language=ger", "-metadata:s:a:3", "title=Stereo",
+   "-metadata:s:a:4", "language=fre", "-metadata:s:a:5", "language=spa", "-metadata:s:a:6", "language=ita", c5)
+sa = streams(c5, "a")
+check("5a source: DTS 5.1, PCM 7.1, TrueHD 5.1, PCM 2.0, AC3 5.1, FLAC, AAC",
+      [(s.get("codec_name"), s.get("channels")) for s in sa] == [("dts", 6), ("pcm_s24le", 8), ("truehd", 6),
+                                                                  ("pcm_s16le", 2), ("ac3", 6), ("flac", 2), ("aac", 2)],
+      [(s.get("codec_name"), s.get("channels")) for s in sa])
+j = compress(c5, audio="dolby")
+out = j.get("out_path") or ""
+oa = streams(out, "a")
+check("5b compressed in 'Dolby' mode, the MP4 opens in ffprobe", j["status"] == "done" and len(oa) == 7,
+      (j["status"], j.get("error"), len(oa)))
+check("5c DTS 5.1 -> AC3 5.1, PCM 7.1 -> AC3 5.1, TrueHD 5.1 -> AC3 5.1, PCM 2.0 -> AAC 2.0, the rest as they were",
+      [(s.get("codec_name"), s.get("channels")) for s in oa] == [("ac3", 6), ("ac3", 6), ("ac3", 6), ("aac", 2),
+                                                                  ("ac3", 6), ("flac", 2), ("aac", 2)],
+      [(s.get("codec_name"), s.get("channels")) for s in oa])
+check("5d AC3 at 640 kbit/s with a 5.1 layout", all(s.get("bit_rate") == "640000" and
+                                                    (s.get("channel_layout") or "").startswith("5.1") for s in oa[:3]),
+      [(s.get("bit_rate"), s.get("channel_layout")) for s in oa[:3]])
+check("5e AC3 / FLAC / AAC that MP4 plays are byte-exact copies", all(amd5(c5, i) == amd5(out, i) for i in (4, 5, 6)))
+check("5f names and languages kept", [(tag(s, "handler_name"), tag(s, "language")) for s in oa[:4]] ==
+      [("DTS 5.1", "eng"), ("Русский 7.1", "rus"), ("TrueHD", "jpn"), ("Stereo", "ger")] and
+      [tag(s, "language") for s in oa[4:]] == ["fre", "spa", "ita"], [s.get("tags") for s in oa])
+check("5g notes name the target format for each re-encoded track", notes(j, "note.audio_dolby") == [
+    {"n": 1, "codec": "dts", "fmt": "AC3 5.1"}, {"n": 2, "codec": "pcm_s24le", "fmt": "AC3 5.1"},
+    {"n": 3, "codec": "truehd", "fmt": "AC3 5.1"}, {"n": 4, "codec": "pcm_s16le", "fmt": "AAC"}]
+      and not notes(j, "note.audio_aac"), j.get("note"))
+check("5h 7.1 -> 5.1 has its own downmix note", notes(j, "note.downmix_51") == [{"n": 2, "ch": 8}]
+      and not notes(j, "note.downmix"), j.get("note"))
+x = app._check_entry(t.entry(c5))
+w = [m for m in x["warn"] if m["k"] == "rep.w.downmix"]
+check("5i Replace check warns that track 2 went from 8 to 6 channels",
+      [m.get("p") for m in w] == [{"n": 2, "a": 8, "b": 6}], x["warn"])
+# the Test compresses its piece the same way
+j = add(c5)
+j["status"] = "running"
+app.do_test(j, t.settings(testlen=2, audio="dolby"))
+tp = (j.get("test") or {}).get("test_path") or ""
+check("5j Test in 'Dolby' mode: same formats and notes", j["status"] == "tested" and
+      [s.get("codec_name") for s in streams(tp, "a")] == ["ac3", "ac3", "ac3", "aac", "ac3", "flac", "aac"] and
+      len(notes(j, "note.audio_dolby")) == 4, (j["status"], j.get("error"), j.get("note")))
+# the same file in the default mode: AAC as before, with the reworded note
+j = compress(c5)
+oa = streams(j.get("out_path") or "", "a")
+check("5k default ('Copy') mode unchanged: re-encoded tracks go to AAC", j["status"] == "done" and
+      [(s.get("codec_name"), s.get("channels")) for s in oa[:4]] == [("aac", 6), ("aac", 8), ("aac", 6), ("aac", 2)]
+      and len(notes(j, "note.audio_aac")) == 4 and not notes(j, "note.audio_dolby"), (j.get("note"), oa))
 
 t.finish()

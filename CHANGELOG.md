@@ -8,6 +8,34 @@ Each version is described in English first, then in Russian.
 
 ## [Unreleased]
 
+### English
+
+#### Added
+- A third audio option in the settings: "For home theater (Dolby)". Multichannel AAC often reaches a receiver as plain
+  stereo over the TV's ARC or optical, while AC3 is understood by any receiver. In this mode the tracks that would go to AAC
+  (DTS, TrueHD, PCM and the like) become AC3 640 kbit/s if they have 3 to 6 channels; tracks with more than 6 channels
+  (7.1) are mixed down to AC3 5.1, because FFmpeg's E-AC3 encoder also stops at 5.1. Mono and stereo tracks still go to AAC.
+  Tracks that are copied (AAC, AC3, E-AC3, FLAC...) are still copied as they are. The job gets a note with the format each
+  track became. The default ("Copy losslessly") does not change.
+
+#### Changed
+- The note about a re-encoded audio track now says why more precisely: MP4 can hold DTS or TrueHD, but most players can't
+  play them from MP4.
+
+### Русский
+
+#### Добавлено
+- Третий вариант звука в настройках: «Для домашнего кинотеатра (Dolby)». Многоканальный AAC через ARC телевизора или оптику
+  часто доходит до ресивера как обычное стерео, а AC3 понимает любой ресивер. В этом режиме дорожки, которые пережимались бы
+  в AAC (DTS, TrueHD, PCM и т.п.), становятся AC3 640 кбит/с, если в них от 3 до 6 каналов; дорожки больше чем на 6 каналов
+  (7.1) сводятся в AC3 5.1, потому что кодировщик E-AC3 в FFmpeg тоже умеет только до 5.1. Моно и стерео по-прежнему идут
+  в AAC. Копируемые дорожки (AAC, AC3, E-AC3, FLAC…) копируются как есть. У задачи появляется пометка, в какой формат
+  пережата каждая дорожка. По умолчанию («Копировать без потерь») ничего не меняется.
+
+#### Изменено
+- Пометка о пережатой звуковой дорожке точнее объясняет причину: записать DTS или TrueHD в MP4 можно, но почти ничего
+  не играет их из MP4.
+
 ## [1.0.1] — 2026-12-09
 
 ### English

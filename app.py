@@ -714,7 +714,7 @@ def clean_settings(b):
             continue
         if k == "speed" and v not in ("slow", "normal", "fast"):
             continue
-        if k == "audio" and v not in ("auto", "aac"):
+        if k == "audio" and v not in ("auto", "aac", "dolby"):
             continue
         if k in ("lowprio", "nosleep", "skip", "update_check"):
             v = bool(v)
@@ -948,20 +948,38 @@ def aac_kbps(channels):
     return 192 if ch <= 2 else min(512, 64 * ch)
 
 
+# Audio "For home theater (Dolby)": multichannel AAC often reaches a receiver as stereo over TV ARC or optical,
+# AC3 is understood by any receiver. 640k is the most AC3 allows (and what Blu-ray uses for AC3 5.1). FFmpeg's E-AC3
+# encoder stops at 5.1 too (7.1 would be cut to 5.1 silently), and E-AC3 does not pass optical, so above 6 channels
+# the track is mixed down to AC3 5.1 as well, with a note.
+DOLBY_KBPS = 640
+
+
 def reencoded_audio(job, s):
-    """Audio tracks that are re-encoded to AAC: [(index from 0, track)]. Audio "AAC" in the settings: all of them;
-    otherwise only the tracks whose format MP4 cannot take as it is (DTS, TrueHD, PCM...), the rest are copied."""
+    """Audio tracks that are re-encoded: [(index from 0, track)]. Audio "AAC" in the settings: all of them;
+    otherwise (also "Dolby") only the tracks most players cannot play from MP4 (DTS, TrueHD, PCM...), the rest are
+    copied. What they become: audio_target."""
     return [(i, t) for i, t in enumerate((job["info"] or {}).get("audio", []))
             if s.get("audio") == "aac" or t.get("codec") not in COPYABLE_AUDIO]
 
 
+def audio_target(t, s):
+    """What a re-encoded track becomes: (encoder, channels it is mixed down to or 0 = as many as it has, kbit/s).
+    "Dolby": 3 channels and more -> AC3 640k (more than 6 -> 5.1); mono and stereo -> AAC as always.
+    Otherwise AAC, which takes at most 8 channels (7.1)."""
+    ch = t.get("channels") or 0
+    if s.get("audio") == "dolby" and ch > 2:
+        return "ac3", (6 if ch > 6 else 0), DOLBY_KBPS
+    return "aac", (8 if ch > 8 else 0), aac_kbps(ch)
+
+
 def downmixed(job, s):
-    """Audio tracks that are cut down to 8 channels: [(track number from 1, channels in the original)]."""
-    return [(i + 1, t["channels"]) for i, t in reencoded_audio(job, s) if (t.get("channels") or 0) > 8]
+    """Audio tracks that are mixed down: [(track number from 1, channels in the original)]; to how many: audio_target."""
+    return [(i + 1, t["channels"]) for i, t in reencoded_audio(job, s) if audio_target(t, s)[1]]
 
 
 def audio_args(job, s):
-    """Each audio track on its own: copied as it is when MP4 can hold it, otherwise AAC (see reencoded_audio)."""
+    """Each audio track on its own: copied as it is, or re-encoded (see reencoded_audio and audio_target)."""
     tracks = (job["info"] or {}).get("audio", [])
     enc = dict(reencoded_audio(job, s))
     if not enc:
@@ -971,10 +989,11 @@ def audio_args(job, s):
         if i not in enc:
             a += ["-c:a:%d" % i, "copy"]
             continue
-        a += ["-c:a:%d" % i, "aac"]
-        if (t.get("channels") or 0) > 8:  # the AAC encoder takes at most 8 channels (7.1): downmix
-            a += ["-ac:a:%d" % i, "8"]
-        a += ["-b:a:%d" % i, "%dk" % aac_kbps(t.get("channels"))]
+        codec, ch, kbps = audio_target(t, s)
+        a += ["-c:a:%d" % i, codec]
+        if ch:  # AAC takes at most 8 channels (7.1), AC3 at most 6 (5.1): downmix
+            a += ["-ac:a:%d" % i, str(ch)]
+        a += ["-b:a:%d" % i, "%dk" % kbps]
     return a
 
 
@@ -1812,11 +1831,20 @@ def encode(job, s, src, dst, total, phase, extra, subs=False):
         if ok:
             if s.get("audio") != "aac":  # AAC chosen in the settings: nothing to explain
                 for i, t in reencoded_audio(job, s):
+                    name = t.get("codec") or "?"
+                    if s.get("audio") == "dolby":  # with the format it became: "AC3 5.1", "AC3" (3-5 channels), "AAC"
+                        codec, ch, _ = audio_target(t, s)
+                        fmt = "AC3 5.1" if codec == "ac3" and (ch or t.get("channels")) == 6 else codec.upper()
+                        m = M("note.audio_dolby", n=i + 1, codec=name, fmt=fmt)
+                    else:
+                        m = M("note.audio_aac", n=i + 1, codec=name)
                     with LOCK:
-                        add_note(job, M("note.audio_aac", n=i + 1, codec=t.get("codec") or "?"))
-            for n, ch in downmixed(job, s):  # 5.1.4, 7.1.4, 16 channels...: the height/extra channels do not survive
-                with LOCK:
-                    add_note(job, M("note.downmix", n=n, ch=ch))
+                        add_note(job, m)
+            for i, t in reencoded_audio(job, s):  # 5.1.4, 7.1.4, 16 channels...: the height/extra channels do not survive
+                ch = audio_target(t, s)[1]
+                if ch:
+                    with LOCK:
+                        add_note(job, M("note.downmix" if ch == 8 else "note.downmix_51", n=i + 1, ch=t["channels"]))
         if ok or err == "cancel" or not isinstance(err, str) or not MEM_ERR.search(err):
             return ok, err, took
         if s["preset"] != "av1":
@@ -2480,9 +2508,9 @@ def _check_entry(h):
             codec = ""
     if codec in EDIT_CODECS:
         c["warn"].append(M("rep.w.edit", codec=codec))
-    try:  # audio with more than 8 channels was mixed down to 7.1 (only then the compressed file is read)
-        sa = [a.get("channels") or 0 for a in probe_cached(src).get("audio", [])]
-        oa = [a.get("channels") or 0 for a in probe(o).get("audio", [])] if any(x > 8 for x in sa) else []
+    try:  # audio with more than 8 channels was mixed down to 7.1, with "Dolby" more than 6 to 5.1
+        sa = [a.get("channels") or 0 for a in probe_cached(src).get("audio", [])]  # (only then the output is read)
+        oa = [a.get("channels") or 0 for a in probe(o).get("audio", [])] if any(x > 6 for x in sa) else []
         for n, (a, b) in enumerate(zip(sa, oa), 1):
             if b < a:
                 c["warn"].append(M("rep.w.downmix", n=n, a=a, b=b))
@@ -3579,7 +3607,7 @@ a{color:var(--acc)}:root{color-scheme:dark}.jh .btn{white-space:nowrap}
   <div class="seg" id="sp"><button data-v="slow" data-t="speed.slow"></button><button data-v="normal" data-t="speed.normal"></button><button data-v="fast" data-t="speed.fast"></button></div>
   <p class="hint" data-t="set.speed_hint"></p>
   <h2 data-t="set.audio"></h2>
-  <div class="seg" id="au"><button data-v="auto" data-t="audio.auto"></button><button data-v="aac" data-t="audio.aac"></button></div>
+  <div class="seg" id="au"><button data-v="auto" data-t="audio.auto"></button><button data-v="aac" data-t="audio.aac"></button><button data-v="dolby" data-t="audio.dolby"></button></div>
   <p class="hint" data-t="set.audio_hint"></p>
   <h2 data-t="set.outdir"></h2>
   <input type="text" id="outdir" data-tp="set.outdir_ph">
