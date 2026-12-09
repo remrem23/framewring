@@ -71,6 +71,7 @@ New big features wait until after 1.0.
 | **0.9.4** ✓ | Done: experimental marks, **📤 Share result**, builds and tests in GitHub Actions. |
 | **1.0.0-rc1** | Skipped: no testers to give it to (see above). |
 | **1.0.0** ✓ | Released 2026-12-02: all the criteria below are met. |
+| **1.0.1** ✓ | Released 2026-12-09: audio is copied track by track, track names are kept. |
 
 **Also before 1.0:** every release checked on VirusTotal; experimental marks for untested modes and a **Share test result**
 button, so anyone can report how a mode works on their hardware; ~~builds made by GitHub Actions~~ — done; ~~card payments on the support page (Ko-fi)~~ — done.
@@ -185,6 +186,7 @@ videos and send the result to [Issues](https://github.com/remrem23/framewring/is
 | **0.9.4** ✓ | Сделано: пометка «экспериментальный», **«📤 Поделиться результатом»**, сборка и тесты в GitHub Actions. |
 | **1.0.0-rc1** | Пропущен: давать его было некому (см. выше). |
 | **1.0.0** ✓ | Вышел 2026-12-02: все условия ниже выполнены. |
+| **1.0.1** ✓ | Вышел 2026-12-09: звук копируется по дорожкам, названия дорожек сохраняются. |
 
 **Ещё до 1.0:** проверка каждого релиза на VirusTotal; пометка «экспериментальный» у непроверенных режимов и кнопка
 **«Поделиться результатом теста»**, чтобы любой мог сообщить, как режим работает на его железе; ~~сборка через GitHub Actions~~ — сделано; ~~оплата картой на странице поддержки (Ko-fi)~~ — сделано.

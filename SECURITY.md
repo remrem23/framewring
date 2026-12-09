@@ -6,8 +6,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.0.0 (latest release) | ✅ |
-| 0.9.5 and older | ❌ — please update |
+| 1.0.1 (latest release) | ✅ |
+| 1.0.0 and older | ❌ — please update |
 
 Only the [latest release](https://github.com/remrem23/framewring/releases/latest) receives fixes.
 
@@ -49,8 +49,8 @@ Earlier releases (0.9.3 and older) were not built by GitHub Actions and have no 
 
 | Версия | Поддерживается |
 |---|---|
-| 1.0.0 (последний релиз) | ✅ |
-| 0.9.5 и более ранние | ❌ — пожалуйста, обнови |
+| 1.0.1 (последний релиз) | ✅ |
+| 1.0.0 и более ранние | ❌ — пожалуйста, обнови |
 
 Исправления выходят только для [последней версии](https://github.com/remrem23/framewring/releases/latest).
 
