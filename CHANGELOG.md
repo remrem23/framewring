@@ -8,6 +8,36 @@ Each version is described in English first, then in Russian.
 
 ## [Unreleased]
 
+### English
+
+#### Added
+- A **Compress** button on every waiting file in the list: it compresses only that file, with the current settings. Press it on
+  several files and they run in the order you pressed; while something is being compressed, a file waits behind the current one.
+  After a failed or stopped Test the row has both *Retry* (the Test again) and *Compress*. *Compress all* and *Test* work as before.
+- Drag and drop now answers. While files are over the window, the whole window is highlighted; after the drop you see at
+  once that they were taken, and then how many were added, how many are already in the list and what could not be added and why
+  (a folder without videos, a file that is not a video).
+- New files are scrolled into view and highlighted for a moment, also when they are added with the buttons or by path. If the
+  file is already in the list, its row is shown.
+
+#### Changed
+- One path that can't be read no longer stops the rest of the files being added together with it.
+
+### Русский
+
+#### Добавлено
+- Кнопка **«Сжать»** у каждого ждущего файла в списке: сжимает только его, с текущими настройками. Нажмёшь у нескольких —
+  пойдут в порядке нажатия; если что-то уже сжимается, файл встанет за текущим. После неудачного или остановленного «Теста»
+  в строке есть и «Повторить» (снова «Тест»), и «Сжать». «Сжать всё» и «Тест» работают как раньше.
+- Окно отвечает на перетаскивание. Пока файлы над окном, оно целиком подсвечено; после сброса сразу видно, что файлы
+  приняты, а затем — сколько добавлено, сколько уже было в списке и что добавить не удалось и почему (папка без видео, файл —
+  не видео).
+- Список прокручивается к новым файлам, и они на пару секунд подсвечиваются — в том числе когда добавляешь кнопками или
+  по пути. Если файл уже есть в списке, показывается его строка.
+
+#### Изменено
+- Один путь, который не удалось прочитать, больше не мешает добавить остальные файлы вместе с ним.
+
 ## [1.0.2] — 2026-12-09
 
 ### English

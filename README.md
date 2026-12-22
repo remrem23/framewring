@@ -105,7 +105,7 @@ Copies from other sites may be modified.
   final confirmation that lists the ticked files and their warnings. A replacement interrupted by a crash is finished or rolled back on the next start.
 - **A queue that survives restarts**, a *↻ Retry* button for failed files, **history** of everything compressed with the total space freed,
   **history export/import** (a JSON file in *Documents*).
-- **Drag & drop** files and folders onto the app window to add them.
+- **Drag & drop** files and folders onto the app window to add them. **Compress all**, or just one file with the button in its row.
 - **Safe for your files:** compression never modifies originals, other files are never overwritten,
   the result is written to a temporary file and appears only when complete; an original leaves its place only through
   *Replace originals*, which sends it to the Recycle Bin. Settings, history and the queue are kept with up to 3 backup copies. Audio, text subtitles and the file date are kept;
@@ -124,7 +124,7 @@ Copies from other sites may be modified.
 
 1. **Find heavy videos** — or **+ Files** / **+ Folder**, or drag files onto the window.
 2. **Test (2 min)** — see the predicted size and quality.
-3. **Compress all.** Results go to a `compressed` subfolder next to each original (you can change the **Output folder**).
+3. **Compress all** — or **Compress** next to a single file. Results go to a `compressed` subfolder next to each original (you can change the **Output folder**).
 4. Optional: **⇄ Replace originals…** under the list (or **⇄ Replace original** on a finished file) — tick the files,
    and the compressed ones take the originals' place; the originals go to the Recycle Bin.
 
@@ -329,7 +329,7 @@ FFmpeg уже внутри, ничего доустанавливать не н�
   отдельного подтверждения со списком отмеченных файлов и их предупреждений. Замена, прерванная сбоем, доделывается или откатывается при следующем запуске.
 - **Очередь, которая переживает перезапуск**, кнопка «↻ Повторить» у неудачных файлов, **история** всего сжатого с итогом освобождённого места,
   **экспорт и импорт истории** (JSON-файл в «Документах»).
-- **Перетаскивание** файлов и папок прямо в окно программы.
+- **Перетаскивание** файлов и папок прямо в окно программы. Можно сжать всё сразу или один файл — кнопкой в его строке.
 - **Бережно к файлам:** при сжатии оригиналы не изменяются, чужие файлы не перезаписываются,
   результат пишется во временный файл и появляется только целым; оригинал покидает своё место только через
   «Заменить оригиналы», которая отправляет его в корзину. Настройки, история и очередь хранятся с резервными копиями (до 3 штук). Сохраняются звук, текстовые субтитры и дата файла;
@@ -349,7 +349,7 @@ FFmpeg уже внутри, ничего доустанавливать не н�
 
 1. «Найти тяжёлые видео» — или «+ Файлы» / «+ Папка», или перетащи файлы в окно.
 2. «Тест на 2 мин» — посмотреть прогноз размера и качество.
-3. «Сжать всё». Результат — в подпапке `compressed` рядом с оригиналом (папку можно поменять в «Куда сохранять»).
+3. «Сжать всё» — или «Сжать» у одного файла. Результат — в подпапке `compressed` рядом с оригиналом (папку можно поменять в «Куда сохранять»).
 4. По желанию: «⇄ Заменить оригиналы…» под списком (или «⇄ Заменить оригинал» у готового файла) — отметь файлы,
    и сжатые встанут на место оригиналов; оригиналы уйдут в корзину.
 
