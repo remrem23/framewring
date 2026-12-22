@@ -8,6 +8,8 @@ Each version is described in English first, then in Russian.
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-22
+
 ### English
 
 #### Added
