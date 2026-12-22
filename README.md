@@ -106,6 +106,8 @@ Copies from other sites may be modified.
 - **A queue that survives restarts**, a *↻ Retry* button for failed files, **history** of everything compressed with the total space freed,
   **history export/import** (a JSON file in *Documents*).
 - **Drag & drop** files and folders onto the app window to add them. **Compress all**, or just one file with the button in its row.
+- **Compare modes on one file:** choose other settings and press **Compress again**. The new result is saved next to the first one
+  (`clip.mp4`, `clip_x265_high.mp4`…), and each row shows its mode, quality and size.
 - **Safe for your files:** compression never modifies originals, other files are never overwritten,
   the result is written to a temporary file and appears only when complete; an original leaves its place only through
   *Replace originals*, which sends it to the Recycle Bin. Settings, history and the queue are kept with up to 3 backup copies. Audio, text subtitles and the file date are kept;
@@ -330,6 +332,8 @@ FFmpeg уже внутри, ничего доустанавливать не н�
 - **Очередь, которая переживает перезапуск**, кнопка «↻ Повторить» у неудачных файлов, **история** всего сжатого с итогом освобождённого места,
   **экспорт и импорт истории** (JSON-файл в «Документах»).
 - **Перетаскивание** файлов и папок прямо в окно программы. Можно сжать всё сразу или один файл — кнопкой в его строке.
+- **Сравнение режимов на одном файле:** выбери другие настройки и нажми «Сжать ещё раз». Новый результат ляжет рядом с первым
+  (`clip.mp4`, `clip_x265_high.mp4`…), а в строке видны режим, качество и размер.
 - **Бережно к файлам:** при сжатии оригиналы не изменяются, чужие файлы не перезаписываются,
   результат пишется во временный файл и появляется только целым; оригинал покидает своё место только через
   «Заменить оригиналы», которая отправляет его в корзину. Настройки, история и очередь хранятся с резервными копиями (до 3 штук). Сохраняются звук, текстовые субтитры и дата файла;

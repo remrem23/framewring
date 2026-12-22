@@ -29,7 +29,7 @@ app window (WebView2)  or  browser   ──HTTP/JSON──►  server (Threading
 | GPU vendors (`gpu_vendors`) | which GPUs are installed: reads `DriverDesc` of the display adapters from the registry (`HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-…}`) instead of WMI, which can be very slow |
 | Capabilities (`detect_caps`) | which encoders the FFmpeg build has; hardware ones are verified in parallel with a 0.5 s trial encode using the real flags; per mode `ok`, `why` and `show` |
 | `probe` / `probe_cached` | file parameters via ffprobe; cache keyed by (size, mtime), saved in `probe_cache.json` |
-| Jobs (`JOBS`, `add_path`, `out_dir_for`, `out_path_for`) | the file list; output naming that never overwrites an original or a foreign file |
+| Jobs (`JOBS`, `add_path`, `start_again`, `out_dir_for`, `out_path_for`, `opts_of`, `variant_tag`, `own_results`) | the file list, one file can have several rows; output naming that never overwrites an original, a foreign file or another variant |
 | Scanner (`scan_thread`, `everything_search`, `_scan_walk`, `estimate`) | finding big videos, estimating savings |
 | Encoding (`run_ffmpeg`, `encode`, `do_full`, `do_test`) | running ffmpeg, parsing `-progress`, retries, test + VMAF |
 | Finishing (`_finish_watch`, `finalize`) | progress of the `+faststart` stage; robust rename of `.part` |
@@ -53,10 +53,14 @@ app window (WebView2)  or  browser   ──HTTP/JSON──►  server (Threading
 videos with a complex beginning and a static rest. It stops ffmpeg when output ≥ 110% of what was read after ≥ 10% of the
 file is read, or ≥ 102% after ≥ 30%; without read counters (outside Windows) only when the output already reaches 97% of the
 original. The job note says where it stopped and the projected size.
-A replaced job gets `replaced: true` and `out_path` pointing to the new file in the original's folder.
+A replaced job gets `replaced: true` and `out_path` pointing to the new file in the original's folder. Finished rows of the other
+variants of that original get `src_replaced: true` and keep their own `out_path`; rows without a result become `done` + `replaced`
+(`_mark_replaced`). After a replace completed at start-up `_restore_result` sets the same marks from the history.
+`opts` = `{preset, quality, speed, audio}` (`opts_of`) says what a row was, or will be, compressed with. The file of a `queued`,
+`running`, `done`, `skipped` or `kept` row can be added again as a new row; for a row that waits, `add_path` returns it as `dup`.
 
 Full compression (`do_full`):
-1. output name (`out_path_for`); skip if the result already exists and "Skip already compressed files" is on;
+1. output name (`out_path_for`); skip if it is our result with the same `opts` and the `skip` setting is on;
 2. free-space check based on `estimate`;
 3. the original's signature `src_sig` = `[size, int(mtime)]` is stored in the job;
    `ffmpeg … -fps_mode passthrough -movflags +faststart` into `name.part.mp4` (its path is kept in the job and in `CUR`,
@@ -70,7 +74,11 @@ Full compression (`do_full`):
 Output naming never replaces an original or a foreign file: in the default `compressed` subfolder the original name is kept
 (`name_mkv.mp4` / `name_mov.mp4` if two sources share a name); if the output folder is the source folder
 (detected with `os.path.samefile`, so junctions and different spellings are caught) a `_compressed` suffix is added;
-in a shared output folder a file not known from the history is treated as someone else's and a number is added.
+a file not proven to be ours by the history (`_own_result`: both fingerprints must match) is treated as someone else's and a number is added.
+**Variants.** `own_results(src, dir)` finds our living results of a file. One with equal `opts` is the output path itself (skipped or
+made anew); if there are only others, the new name gets `variant_tag`: `clip_x265_high.mp4`, with speed and audio only when they are not
+`normal` / `auto`. `finalize` replaces an existing file only if it is our result with the same `opts`. History entries without `audio`
+(1.1.0 and older) count as `auto`; an entry without a mode equals no settings.
 Name comparisons are case-insensitive.
 
 Test (`do_test`): a piece is cut without re-encoding (`_tests/…_original_cut.mkv`, starting at 40% of the duration),
@@ -130,8 +138,9 @@ compressed with the same settings, and VMAF is computed (frames matched by numbe
 | `POST /api/pick` `{kind}` | system file/folder dialog |
 | `POST /api/add` `{paths}` | add files or folders; `/api/pick` and this one answer with `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). For files dropped onto the window the same summary comes in `drops` of `/api/status`, because their paths reach Python, not the page |
 | `POST /api/settings` `{…}` | change settings (values are validated) |
-| `POST /api/start` `{mode: test/full}` | queue everything eligible |
+| `POST /api/start` `{mode: test/full}` | queue everything eligible; returns `queued` and, if there are any, `same` (rows left waiting because this file is already queued with the same settings) |
 | `POST /api/start_one` `{id}` | queue one job for compression |
+| `POST /api/start_again` `{id}` | the file of a queued, running, done or skipped row once more with the current settings, as a new queued row under it; returns `{id}`; `api.same_settings` if there is already such a result (with `skip` on) or such a job in the queue |
 | `POST /api/retry` `{id}` | queue one job again in its last mode (Test or compression) |
 | `POST /api/cancel` | stop the current job and clear the queue |
 | `POST /api/remove` `{id}`, `/api/clear` | remove a job / all finished ones |
@@ -154,8 +163,8 @@ compressed with the same settings, and VMAF is computed (frames matched by numbe
 | File | Contents | Personal data |
 |---|---|---|
 | `settings.json` | chosen mode, quality, output folder, options (incl. `update_check`) | no |
-| `queue.json` | job list | **video paths** |
-| `history.json` | compression history; per entry `t`, `src`, `out`, `name`, `size`, `out_size`, `duration`, `preset`, `quality`, `speed`, `secs`, and since 0.9.3 `src_sig` (`[size, mtime]` of the original at compression), `out_sig` (the same for the compressed file), `out_hash` (SHA-256 of the compressed file), `src_codec`, `vmaf` (from the Test, if it used the same mode and quality), `replaced`, `replaced_t`, `verify_failed`, `imported` (entry came from **Import…**); while a replacement is in progress also `replace_tmp`, `replace_copy` | **video paths** |
+| `queue.json` | job list (incl. `opts`, `replaced`, `src_replaced`) | **video paths** |
+| `history.json` | compression history; per entry `t`, `src`, `out`, `name`, `size`, `out_size`, `duration`, `preset`, `quality`, `speed`, `audio` (after 1.1.0), `secs`, and since 0.9.3 `src_sig` (`[size, mtime]` of the original at compression), `out_sig` (the same for the compressed file), `out_hash` (SHA-256 of the compressed file), `src_codec`, `vmaf` (from the Test, if it used the same mode and quality), `replaced`, `replaced_t`, `verify_failed`, `imported` (entry came from **Import…**); while a replacement is in progress also `replace_tmp`, `replace_copy` | **video paths** |
 | `probe_cache.json` | video parameters | **video paths** |
 | `framewring.log` | exe log (written only when there is no console) | **video paths** |
 | `webview\` | window engine cache (WebView2) | no |
@@ -186,10 +195,12 @@ Entries are identified by a stable key `_hkey(h)` = `"t|normalised src"` (not by
 after an import); `_hist_find(key)` looks it up, `_set_hist(key, …)` updates the entry and saves `history.json`.
 `/api/hist_import` is refused (`rep.err.busy`) while a replacement runs.
 
-`replace_candidates()` goes through the history from newest to oldest, one line per original, and runs `_check_entry(h)`
-(a fresh check of the files on disk), which fills:
+`replace_candidates()` goes through the history from newest to oldest, one line per result of an original that is still on the disk
+(`_variants`: the same `src_sig` as the newest entry), and runs `_check_entry(h)` (a fresh check of the files on disk). Only one variant
+of an original can be ticked; `replace_run` refuses two (`rep.err.two_variants`). `_check_entry` fills:
 
-- `block` (can't be ticked): `rep.b.replaced`, `src_missing`, `out_missing`; `imported` (the entry came from
+- `block` (can't be ticked): `rep.b.replaced`; `replaced_other` (another variant took the place of this original, by `src_sig`, and the
+  original has not been put back — `_other_replaced`); `src_missing`, `out_missing`; `imported` (the entry came from
   `/api/hist_import` — it can't be verified; compressing again makes it replaceable); `old_entry` (no `src_sig`, `out_sig`
   or `out_hash` — an entry from an older version can't be verified; compressing again with ↻ Retry makes it replaceable);
   `src_changed` (`src_sig` differs from the one stored at compression); `out_changed` (`out_sig` = `[size, mtime]` of the
@@ -332,7 +343,7 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | Производители видеокарт (`gpu_vendors`) | какие видеокарты стоят: читает `DriverDesc` видеоадаптеров из реестра (`HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-…}`) вместо WMI, который бывает очень медленным |
 | Возможности (`detect_caps`) | какие кодеры есть в сборке FFmpeg; аппаратные проверяются параллельно пробным кодированием 0,5 с с настоящими флагами; для каждого режима `ok`, `why` и `show` |
 | `probe` / `probe_cached` | параметры файла через ffprobe; кэш по (размер, mtime), сохраняется в `probe_cache.json` |
-| Задачи (`JOBS`, `add_path`, `out_dir_for`, `out_path_for`) | список файлов; имя результата, которое никогда не затирает оригинал или чужой файл |
+| Задачи (`JOBS`, `add_path`, `start_again`, `out_dir_for`, `out_path_for`, `opts_of`, `variant_tag`, `own_results`) | список файлов, у одного файла может быть несколько строк; имя результата, которое никогда не затирает оригинал, чужой файл или другой вариант |
 | Сканер (`scan_thread`, `everything_search`, `_scan_walk`, `estimate`) | поиск больших видео, оценка экономии |
 | Кодирование (`run_ffmpeg`, `encode`, `do_full`, `do_test`) | запуск ffmpeg, разбор `-progress`, повторы, тест + VMAF |
 | Завершение (`_finish_watch`, `finalize`) | прогресс этапа `+faststart`; надёжное переименование `.part` |
@@ -356,10 +367,14 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 видео со сложным началом и статичным продолжением. ffmpeg останавливается, когда результат ≥ 110% прочитанного при
 прочитанных ≥ 10% файла или ≥ 102% при ≥ 30%; без счётчиков чтения (не в Windows) — только когда результат уже достиг 97%
 оригинала. В заметке задачи — где остановлено и прогноз размера.
-У заменённой задачи `replaced: true`, а `out_path` указывает на новый файл в папке оригинала.
+У заменённой задачи `replaced: true`, а `out_path` указывает на новый файл в папке оригинала. Готовые строки других вариантов
+этого оригинала получают `src_replaced: true` и сохраняют свой `out_path`; строки без результата становятся `done` + `replaced`
+(`_mark_replaced`). После замены, завершённой при запуске, `_restore_result` ставит те же пометки по истории.
+`opts` = `{preset, quality, speed, audio}` (`opts_of`) — чем строка сжата или будет сжата. Файл строки `queued`, `running`, `done`,
+`skipped` или `kept` можно добавить ещё раз новой строкой; если строка ждёт запуска, `add_path` возвращает её как `dup`.
 
 Полное сжатие (`do_full`):
-1. имя результата (`out_path_for`); пропуск, если он уже есть и включено «Пропускать уже сжатые файлы»;
+1. имя результата (`out_path_for`); пропуск, если это наш результат с теми же `opts` и включена настройка `skip`;
 2. проверка свободного места по оценке `estimate`;
 3. в задаче запоминается подпись оригинала `src_sig` = `[размер, int(mtime)]`;
    `ffmpeg … -fps_mode passthrough -movflags +faststart` в `имя.part.mp4` (путь хранится в задаче и в `CUR`, поэтому файл
@@ -373,7 +388,11 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 Имя результата никогда не затирает оригинал или чужой файл: в подпапке `compressed` по умолчанию сохраняется имя оригинала
 (`имя_mkv.mp4` / `имя_mov.mp4`, если у двух исходников одно имя); если папка вывода — папка оригинала
 (определяется через `os.path.samefile`, так что junction-ссылки и другое написание пути тоже ловятся), добавляется суффикс `_compressed`;
-в общей папке вывода файл, которого нет в истории, считается чужим, и к имени добавляется номер.
+файл, который история не подтверждает как наш (`_own_result`: должны совпасть оба отпечатка), считается чужим, и к имени добавляется номер.
+**Варианты.** `own_results(src, dir)` находит наши живые результаты файла. Результат с теми же `opts` и есть путь вывода (пропуск или
+сжатие заново); если есть только другие, к новому имени добавляется `variant_tag`: `clip_x265_high.mp4`, скорость и звук — только когда
+они не `normal` / `auto`. `finalize` заменяет существующий файл, только если это наш результат с теми же `opts`. Записи истории без
+`audio` (1.1.0 и старше) считаются `auto`; запись без режима не равна никаким настройкам.
 Имена сравниваются без учёта регистра.
 
 Тест (`do_test`): вырезается кусок без пережатия (`_tests/…_original_cut.mkv`, начиная с 40% длительности),
@@ -434,8 +453,9 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | `POST /api/pick` `{kind}` | системное окно выбора файлов/папки |
 | `POST /api/add` `{paths}` | добавить файлы или папки; `/api/pick` и этот запрос отвечают `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). Для файлов, брошенных на окно, та же сводка приходит в `drops` из `/api/status`: их пути получает Python, а не страница |
 | `POST /api/settings` `{…}` | изменить настройки (значения проверяются) |
-| `POST /api/start` `{mode: test/full}` | поставить в очередь всё подходящее |
+| `POST /api/start` `{mode: test/full}` | поставить в очередь всё подходящее; отвечает `queued` и, если есть, `same` (строки, оставленные ждать, потому что этот файл уже в очереди с такими же настройками) |
 | `POST /api/start_one` `{id}` | поставить одну задачу на сжатие |
+| `POST /api/start_again` `{id}` | файл строки, которая в очереди, сжимается, готова или пропущена, — ещё раз с текущими настройками, новой строкой под ней; отвечает `{id}`; `api.same_settings`, если такой результат уже есть (при включённом `skip`) или такая задача уже в очереди |
 | `POST /api/retry` `{id}` | поставить одну задачу ещё раз в прежнем режиме («Тест» или сжатие) |
 | `POST /api/cancel` | остановить текущую задачу и очистить очередь |
 | `POST /api/remove` `{id}`, `/api/clear` | убрать задачу / все готовые |
@@ -458,8 +478,8 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | Файл | Содержимое | Личные данные |
 |---|---|---|
 | `settings.json` | выбранный режим, качество, папка вывода, опции (в т.ч. `update_check`) | нет |
-| `queue.json` | список задач | **пути к видео** |
-| `history.json` | журнал сжатия; у записи `t`, `src`, `out`, `name`, `size`, `out_size`, `duration`, `preset`, `quality`, `speed`, `secs`, а с 0.9.3 — `src_sig` (`[размер, mtime]` оригинала при сжатии), `out_sig` (то же для сжатого файла), `out_hash` (SHA-256 сжатого файла), `src_codec`, `vmaf` (из «Теста», если он был с теми же режимом и качеством), `replaced`, `replaced_t`, `verify_failed`, `imported` (запись пришла из «Импорта…»); пока идёт замена — ещё `replace_tmp`, `replace_copy` | **пути к видео** |
+| `queue.json` | список задач (в т.ч. `opts`, `replaced`, `src_replaced`) | **пути к видео** |
+| `history.json` | журнал сжатия; у записи `t`, `src`, `out`, `name`, `size`, `out_size`, `duration`, `preset`, `quality`, `speed`, `audio` (после 1.1.0), `secs`, а с 0.9.3 — `src_sig` (`[размер, mtime]` оригинала при сжатии), `out_sig` (то же для сжатого файла), `out_hash` (SHA-256 сжатого файла), `src_codec`, `vmaf` (из «Теста», если он был с теми же режимом и качеством), `replaced`, `replaced_t`, `verify_failed`, `imported` (запись пришла из «Импорта…»); пока идёт замена — ещё `replace_tmp`, `replace_copy` | **пути к видео** |
 | `probe_cache.json` | параметры видео | **пути к видео** |
 | `framewring.log` | журнал exe-версии (пишется, только когда нет консоли) | **пути к видео** |
 | `webview\` | кэш движка окна (WebView2) | нет |
@@ -490,10 +510,12 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 например, после импорта); `_hist_find(key)` ищет запись, `_set_hist(key, …)` меняет её и сохраняет `history.json`.
 `/api/hist_import` во время замены отклоняется (`rep.err.busy`).
 
-`replace_candidates()` проходит историю от новых к старым, по одной строке на оригинал, и вызывает `_check_entry(h)`
-(свежая проверка файлов на диске), которая заполняет:
+`replace_candidates()` проходит историю от новых к старым, по одной строке на каждый результат оригинала, который ещё лежит на диске
+(`_variants`: тот же `src_sig`, что у самой новой записи), и вызывает `_check_entry(h)` (свежая проверка файлов на диске). Отметить можно
+только один вариант оригинала; два `replace_run` отклоняет (`rep.err.two_variants`). `_check_entry` заполняет:
 
-- `block` (отметить нельзя): `rep.b.replaced`, `src_missing`, `out_missing`; `imported` (запись пришла из
+- `block` (отметить нельзя): `rep.b.replaced`; `replaced_other` (место этого оригинала, по `src_sig`, занял другой вариант, и оригинал
+  не вернули — `_other_replaced`); `src_missing`, `out_missing`; `imported` (запись пришла из
   `/api/hist_import` — её не проверить; после повторного сжатия файл можно заменить); `old_entry` (нет `src_sig`, `out_sig`
   или `out_hash` — запись старой версии не проверить; после повторного сжатия «↻ Повторить» файл можно заменить);
   `src_changed` (`src_sig` не совпадает с запомненным при сжатии); `out_changed` (не совпадает `out_sig` = `[размер, mtime]`

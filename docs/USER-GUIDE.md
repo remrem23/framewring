@@ -92,7 +92,7 @@ stereo: such tracks become AC3 640 kbps instead (7.1 is mixed down to 5.1), mono
 **Output folder** — empty means a `compressed` subfolder next to each original. You can set one common folder instead.
 
 Other options: low priority (you can keep using the computer), keep the computer awake while compressing,
-**Skip already compressed files** (if the result already exists), **Check for updates on startup** (see below).
+**Skip files already compressed with the same settings** (mode, quality, speed and audio), **Check for updates on startup** (see below).
 
 **Updates.** Once per launch Framewring asks GitHub (`api.github.com`) for the number of the newest version — that is the
 only network request it makes, and nothing about your files is sent. Turn it off with **Check for updates on startup**.
@@ -106,6 +106,8 @@ instead, which opens the release page.
 
 - **Compress all** queues every file that is not done yet. Files can be added while compression is running.
 - **Compress** next to a file queues only that file, with the current settings. Pressed on several files, they run in the order you pressed; during compression the file waits behind the current one.
+- **Compress again** next to a finished, skipped, queued or running file adds the same file once more, with the current settings, as a new row under it. This is how you try several modes on one file: choose another mode or quality, press the button, compare the sizes in the rows and open the results. The earlier results stay (file names: section 6). If this file is already compressed or queued with exactly these settings, Framewring says so instead of adding a row.
+- Adding or dropping a file that is already queued, being compressed or finished adds a new row too. If it still waits to be started, its row is shown.
 - **Stop** stops the current file and clears the queue (asks for confirmation if a file is already partly compressed). A stopped file starts from the beginning next time.
 - **↻ Retry** next to failed or cancelled files puts that file back into the queue and repeats what it was doing. If that was a **Test**, there is also a **Compress** button.
 - **📂 Compressed** / **📂 Original** show the file in Explorer. **Clear finished** removes completed items from the list.
@@ -133,8 +135,13 @@ instead, which opens the release page.
 - A result is never written over an original. In the default `compressed` folder the result keeps the original name;
   if the output folder is the source folder, the result gets a `_compressed` suffix; in a common output folder you choose,
   files from elsewhere are never overwritten — a number is added instead.
-- A file with the result's name in `compressed` (or with the `_compressed` suffix) is treated as an earlier result of the same video:
-  with **Skip already compressed files** on (the default) it is skipped, with the option off it is compressed again and replaced.
+- Several results of one video lie side by side. The first one keeps the usual name, the next ones made with other settings get the
+  settings in the name: `clip.mp4`, then `clip_x265_high.mp4`, `clip_nvenc_av1_balanced.mp4`. Speed and audio are added only if they
+  aren't the default ones: `clip_x265_high_slow_aac.mp4`. (`x265` and `av1` are the CPU modes.)
+- With **Skip files already compressed with the same settings** on (the default), a video that already has a result with the same mode,
+  quality, speed and audio in the output folder is skipped. With the option off it is compressed again, and only that result is replaced.
+- Framewring recognizes its own results by the history: the original and the result must be the same files as right after compression.
+  Any other file with the same name is treated as someone else's and is never overwritten.
 - The result is written to `name.part.mp4` and renamed only when complete. If an antivirus or a player holds the file,
   Framewring waits and, if needed, saves under another name — finished work is never lost.
 - Kept: audio tracks, text subtitles (picture subtitles such as PGS cannot go into MP4 — you get a warning), the file's modification date.
@@ -149,11 +156,13 @@ puts the compressed file in the original's place and moves the original to the W
 **How to start.** **⇄ Replace originals…** under the list opens the window with nothing ticked. **⇄ Replace original** on a
 finished file opens the same window with that file highlighted; it is ticked only if it has no warnings (and can be
 replaced). The window, *Replace originals with compressed files*, lists everything from **History** (so it works after
-**Clear finished** and after a restart), one line per original, with the compressed file's path, sizes before → after and
-the saving.
+**Clear finished** and after a restart), with the compressed file's path, mode and quality, sizes before → after and
+the saving. If an original has several results, each has its own line, and you can tick only one of them. After the replacement the
+others are marked "the original has already been replaced with another variant"; their files stay in the output folder, delete them
+yourself if you don't need them.
 
 **Only what you tick.** Nothing is ticked by default. **Tick those without warnings** ticks only the files that have no
-warnings and no blocks; **Untick all** clears the selection. The bottom line shows how many files are selected and how much
+warnings and no blocks (an original with several results is left for you to choose); **Untick all** clears the selection. The bottom line shows how many files are selected and how much
 space they free; the button says **Replace (N)**. Before starting, Framewring always asks for confirmation: it lists the
 ticked files and, separately, those with warnings. Nothing is replaced until you confirm.
 
@@ -402,7 +411,7 @@ VMAF в тесте: 95+ — разницу практически не отли�
 **Куда сохранять** — пусто = подпапка `compressed` рядом с каждым оригиналом. Можно указать одну общую папку.
 
 Прочее: низкий приоритет (компьютером можно пользоваться), не давать компьютеру уснуть,
-**«Пропускать уже сжатые файлы»** (если результат уже есть), **«Проверять обновления при запуске»** (см. ниже).
+**«Пропускать уже сжатые с такими же настройками»** (режим, качество, скорость и звук), **«Проверять обновления при запуске»** (см. ниже).
 
 **Обновления.** Один раз при запуске Framewring спрашивает у GitHub (`api.github.com`) номер новейшей версии — это
 единственный запрос в сеть, ничего о твоих файлах не передаётся. Отключается настройкой **«Проверять обновления при запуске»**.
@@ -416,6 +425,8 @@ VMAF в тесте: 95+ — разницу практически не отли�
 
 - **«Сжать всё»** ставит в очередь все ещё не сжатые файлы. Добавлять файлы можно и во время сжатия.
 - **«Сжать»** у файла ставит в очередь только его, с текущими настройками. Если нажать у нескольких, они пойдут в порядке нажатия; во время сжатия файл встаёт за текущим.
+- **«Сжать ещё раз»** у готового, пропущенного, стоящего в очереди или сжимающегося файла добавляет этот же файл ещё раз, с текущими настройками, новой строкой под прежней. Так можно попробовать на одном файле несколько режимов: выбери другой режим или качество, нажми кнопку, сравни размеры в строках и открой результаты. Прежние результаты остаются (имена файлов — раздел 6). Если с точно такими настройками этот файл уже сжат или стоит в очереди, Framewring скажет об этом и строку не добавит.
+- Если добавить или перетащить файл, который уже в очереди, сжимается или готов, тоже появится новая строка. Если он ещё ждёт запуска, показывается его строка.
 - **«Стоп»** останавливает текущий файл и очищает очередь (спрашивает подтверждение, если файл уже частично сжат). Остановленный файл в следующий раз начнётся с начала.
 - **«↻ Повторить»** у неудачных и отменённых файлов ставит файл в очередь заново и повторяет то, что с ним делали. Если это был **«Тест»**, рядом есть и кнопка **«Сжать»**.
 - **«📂 Сжатый»** / **«📂 Оригинал»** показывают файл в проводнике. «Убрать готовые из списка» убирает завершённые.
@@ -444,8 +455,13 @@ VMAF в тесте: 95+ — разницу практически не отли�
 - Результат никогда не пишется поверх оригинала. В папке `compressed` результат получает имя оригинала;
   если папка вывода — это папка оригинала, к имени добавляется `_compressed`; в общей папке вывода, которую ты указал,
   чужие файлы не перезаписываются — к имени добавляется номер.
-- Файл с именем результата в `compressed` (или с суффиксом `_compressed`) считается прошлым результатом того же видео:
-  при включённом «Пропускать уже сжатые файлы» (по умолчанию) он пропускается, при выключенном — сжимается заново и заменяется.
+- Несколько результатов одного видео лежат рядом. Первый получает обычное имя, следующие, с другими настройками, — имя с настройками:
+  `clip.mp4`, затем `clip_x265_high.mp4`, `clip_nvenc_av1_balanced.mp4`. Скорость и звук дописываются, только если они не обычные:
+  `clip_x265_high_slow_aac.mp4`. (`x265` и `av1` — режимы на процессоре.)
+- При включённом «Пропускать уже сжатые с такими же настройками» (по умолчанию) пропускается видео, у которого в папке вывода уже есть
+  результат с теми же режимом, качеством, скоростью и звуком. При выключенном оно сжимается заново, и заменяется только этот результат.
+- Свои результаты Framewring узнаёт по истории: и оригинал, и результат должны быть теми же файлами, что сразу после сжатия.
+  Любой другой файл с таким именем считается чужим и никогда не перезаписывается.
 - Результат пишется в `имя.part.mp4` и переименовывается только целым. Если файл держит антивирус или плеер,
   Framewring ждёт и при необходимости сохраняет под другим именем — готовая работа не теряется.
 - Сохраняются: звуковые дорожки, текстовые субтитры (субтитры-картинки, например PGS, в MP4 не помещаются — будет предупреждение),
@@ -460,10 +476,12 @@ VMAF в тесте: 95+ — разницу практически не отли�
 **Как открыть.** «⇄ Заменить оригиналы…» под списком открывает окно без отметок. «⇄ Заменить оригинал» у готового файла
 открывает то же окно с подсвеченным файлом; он отмечен, только если у него нет предупреждений (и его можно заменить).
 В окне «Заменить оригиналы сжатыми» — всё из **«Истории»** (поэтому оно работает и после «Убрать готовые из списка», и после
-перезапуска), по одной строке на оригинал, с путём к сжатому файлу, размером до → после и выигрышем.
+перезапуска), с путём к сжатому файлу, режимом и качеством, размером до → после и выигрышем. Если у оригинала несколько результатов,
+у каждого своя строка, а отметить можно только один. После замены остальные помечены «оригинал уже заменён другим вариантом»; их файлы
+остаются в папке вывода, ненужные удали сам.
 
 **Только то, что ты отметил.** По умолчанию ничего не отмечено. «Отметить без предупреждений» отмечает только файлы без
-предупреждений и без запретов; «Снять все» снимает отметки. Внизу видно, сколько файлов выбрано и сколько места освободится;
+предупреждений и без запретов (оригинал с несколькими результатами оставляет на твой выбор); «Снять все» снимает отметки. Внизу видно, сколько файлов выбрано и сколько места освободится;
 на кнопке — «Заменить (N)». Перед началом Framewring всегда спрашивает подтверждение: перечисляет отмеченные
 файлы и отдельно — файлы с предупреждениями. Пока не подтвердишь, ничего не заменяется.
 
