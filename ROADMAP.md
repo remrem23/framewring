@@ -74,6 +74,7 @@ New big features wait until after 1.0.
 | **1.0.1** ✓ | Released 2026-12-09: audio is copied track by track, track names are kept. |
 | **1.0.2** ✓ | Released 2026-12-09: "For home theater (Dolby)" audio option. |
 | **1.1.0** ✓ | Released 2026-12-22: compress a single file from the list, feedback for drag and drop. |
+| **1.2.0** ✓ | Released 2026-12-22: several results of one file with different settings. |
 
 **Also before 1.0:** every release checked on VirusTotal; experimental marks for untested modes and a **Share test result**
 button, so anyone can report how a mode works on their hardware; ~~builds made by GitHub Actions~~ — done; ~~card payments on the support page (Ko-fi)~~ — done.
@@ -191,6 +192,7 @@ videos and send the result to [Issues](https://github.com/remrem23/framewring/is
 | **1.0.1** ✓ | Вышел 2026-12-09: звук копируется по дорожкам, названия дорожек сохраняются. |
 | **1.0.2** ✓ | Вышел 2026-12-09: вариант звука «Для домашнего кинотеатра (Dolby)». |
 | **1.1.0** ✓ | Вышел 2026-12-22: сжатие одного файла из списка, реакция на перетаскивание. |
+| **1.2.0** ✓ | Вышел 2026-12-22: несколько вариантов сжатия одного файла. |
 
 **Ещё до 1.0:** проверка каждого релиза на VirusTotal; пометка «экспериментальный» у непроверенных режимов и кнопка
 **«Поделиться результатом теста»**, чтобы любой мог сообщить, как режим работает на его железе; ~~сборка через GitHub Actions~~ — сделано; ~~оплата картой на странице поддержки (Ko-fi)~~ — сделано.
