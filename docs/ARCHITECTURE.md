@@ -58,6 +58,10 @@ variants of that original get `src_replaced: true` and keep their own `out_path`
 (`_mark_replaced`). After a replace completed at start-up `_restore_result` sets the same marks from the history.
 `opts` = `{preset, quality, speed, audio}` (`opts_of`) says what a row was, or will be, compressed with. The file of a `queued`,
 `running`, `done`, `skipped` or `kept` row can be added again as a new row; for a row that waits, `add_path` returns it as `dup`.
+`pinned` = the same four settings a row remembers, or `null`. `pin_rows` sets it on *Stop* and in `load_queue` for `queued` and
+`running` rows whose file has other rows in the list (variants being compared); the only row of a file remembers nothing. It is
+saved in `queue.json`, stays when the neighbours are removed, and is cleared when the row ends as `done`, `skipped` or `kept`.
+`settings_for` = current settings + `pinned`; `start_row` checks the mode and repeats (`same_queued`) against them.
 
 Full compression (`do_full`):
 1. output name (`out_path_for`); skip if it is our result with the same `opts` and the `skip` setting is on;
@@ -138,7 +142,7 @@ compressed with the same settings, and VMAF is computed (frames matched by numbe
 | `POST /api/pick` `{kind}` | system file/folder dialog |
 | `POST /api/add` `{paths}` | add files or folders; `/api/pick` and this one answer with `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). For files dropped onto the window the same summary comes in `drops` of `/api/status`, because their paths reach Python, not the page |
 | `POST /api/settings` `{…}` | change settings (values are validated) |
-| `POST /api/start` `{mode: test/full}` | queue everything eligible; returns `queued` and, if there are any, `same` (rows left waiting because this file is already queued with the same settings) |
+| `POST /api/start` `{mode: test/full}` | queue everything eligible; returns `queued` and, if there are any, `same` (rows left waiting because this file is already queued with the same settings), `off` (rows left waiting because the selected mode doesn't work here), `bad` (rows whose remembered mode doesn't work here: they get the error `api.own_mode_unavailable`) |
 | `POST /api/start_one` `{id}` | queue one job for compression |
 | `POST /api/start_again` `{id}` | the file of a queued, running, done or skipped row once more with the current settings, as a new queued row under it; returns `{id}`; `api.same_settings` if there is already such a result (with `skip` on) or such a job in the queue |
 | `POST /api/retry` `{id}` | queue one job again in its last mode (Test or compression) |
@@ -372,6 +376,10 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 (`_mark_replaced`). После замены, завершённой при запуске, `_restore_result` ставит те же пометки по истории.
 `opts` = `{preset, quality, speed, audio}` (`opts_of`) — чем строка сжата или будет сжата. Файл строки `queued`, `running`, `done`,
 `skipped` или `kept` можно добавить ещё раз новой строкой; если строка ждёт запуска, `add_path` возвращает её как `dup`.
+`pinned` — те же четыре настройки, которые строка помнит, или `null`. `pin_rows` ставит его при «Стоп» и в `load_queue` строкам
+`queued` и `running`, у файла которых в списке есть другие строки (сравнивают варианты); единственная строка файла ничего не
+помнит. Хранится в `queue.json`, остаётся, если убрать соседние строки, и снимается, когда строка закончилась как `done`, `skipped`
+или `kept`. `settings_for` = текущие настройки + `pinned`; `start_row` проверяет по ним режим и повторы (`same_queued`).
 
 Полное сжатие (`do_full`):
 1. имя результата (`out_path_for`); пропуск, если это наш результат с теми же `opts` и включена настройка `skip`;
@@ -453,7 +461,7 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | `POST /api/pick` `{kind}` | системное окно выбора файлов/папки |
 | `POST /api/add` `{paths}` | добавить файлы или папки; `/api/pick` и этот запрос отвечают `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). Для файлов, брошенных на окно, та же сводка приходит в `drops` из `/api/status`: их пути получает Python, а не страница |
 | `POST /api/settings` `{…}` | изменить настройки (значения проверяются) |
-| `POST /api/start` `{mode: test/full}` | поставить в очередь всё подходящее; отвечает `queued` и, если есть, `same` (строки, оставленные ждать, потому что этот файл уже в очереди с такими же настройками) |
+| `POST /api/start` `{mode: test/full}` | поставить в очередь всё подходящее; отвечает `queued` и, если есть, `same` (строки, оставленные ждать, потому что этот файл уже в очереди с такими же настройками), `off` (строки, оставленные ждать, потому что выбранный режим здесь не работает), `bad` (строки, у которых здесь не работает запомненный режим: они получают ошибку `api.own_mode_unavailable`) |
 | `POST /api/start_one` `{id}` | поставить одну задачу на сжатие |
 | `POST /api/start_again` `{id}` | файл строки, которая в очереди, сжимается, готова или пропущена, — ещё раз с текущими настройками, новой строкой под ней; отвечает `{id}`; `api.same_settings`, если такой результат уже есть (при включённом `skip`) или такая задача уже в очереди |
 | `POST /api/retry` `{id}` | поставить одну задачу ещё раз в прежнем режиме («Тест» или сжатие) |

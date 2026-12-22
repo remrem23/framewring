@@ -759,7 +759,7 @@ def _new_job(path, size, info=None):
     job = {"id": _next_id[0], "path": str(path), "name": Path(path).name, "size": size,
            "status": "ready" if info else "probing", "info": info, "error": "", "note": "", "pct": 0, "fps": 0,
            "speed": 0, "eta": None, "cur_size": 0, "elapsed": 0, "phase": "", "out_path": "", "out_size": 0,
-           "test": None, "settings": None, "mode": None, "opts": None}
+           "test": None, "settings": None, "mode": None, "opts": None, "pinned": None}
     _next_id[0] += 1
     return job
 
@@ -902,6 +902,14 @@ def opts_of(x):
     if o["preset"] == "vt_hevc":  # the Mac mode has no speeds: the setting changes nothing
         o["speed"] = "normal"
     return o
+
+
+def valid_opts(x):
+    """opts_of(x), or None if x (from a saved list) is not a complete set of settings this version knows."""
+    if not isinstance(x, dict):
+        return None
+    o = opts_of(x)
+    return o if len(clean_settings(o)) == len(o) else None
 
 
 def variant_tag(o):
@@ -2721,7 +2729,7 @@ def _mark_replaced(h, target):
             # the row of this result; a row without a result (waiting, failed) has nothing to compress any more:
             # its path now holds the compressed file or nothing
             j.update(status="done", error="", replaced=True, out_path=str(target), out_size=h["out_sig"][0],
-                     opts=opts_of(h))
+                     opts=opts_of(h), pinned=None)
 
 
 def _replace_one(key, item):
@@ -3082,7 +3090,7 @@ def add_history(entry):
 
 QUEUE_FILE = DATA_DIR / "queue.json"
 KEEP = ("id", "path", "name", "size", "status", "info", "error", "note", "out_path", "out_size", "test", "mode",
-        "part", "src_sig", "replaced", "src_replaced", "opts")
+        "part", "src_sig", "replaced", "src_replaced", "opts", "pinned")
 
 
 def _queue_payload():
@@ -3151,7 +3159,8 @@ def _restore_job(d):
            "cur_size": 0, "elapsed": 0, "phase": "", "out_path": d.get("out_path") or "",
            "out_size": d.get("out_size") or 0, "test": d.get("test"), "settings": None, "mode": d.get("mode"),
            "fin": None, "replaced": bool(d.get("replaced")), "src_replaced": bool(d.get("src_replaced")),
-           "src_sig": d.get("src_sig"), "opts": opts_of(d["opts"]) if isinstance(d.get("opts"), dict) else None}
+           "src_sig": d.get("src_sig"), "opts": opts_of(d["opts"]) if isinstance(d.get("opts"), dict) else None,
+           "pinned": valid_opts(d.get("pinned"))}
     if job["status"] in ("done", "skipped") and not job["replaced"]:
         _restore_result(job)
     if d.get("status") == "running" and d.get("part"):  # the previous session broke off in the middle of compression
@@ -3176,12 +3185,13 @@ def _restore_job(d):
 
 
 def load_queue():
-    """Restore the list of the previous session. What was "running" or "queued" waits for "Compress all".
+    """Restore the list of the previous session. What was "running" or "queued" waits for "Compress all"; if its file
+    has other rows, it keeps the settings it was queued with (pin_rows).
     A corrupted entry is skipped - it must not prevent startup."""
     saved, _ = read_json(QUEUE_FILE, list)
     if saved is None:
         return 0
-    restored = []
+    restored, unfinished = [], []
     for d in saved:
         try:
             job = _restore_job(d)
@@ -3190,6 +3200,9 @@ def load_queue():
             job = None
         if job:
             restored.append(job)
+            if d.get("status") in ("running", "queued"):
+                unfinished.append(job)
+    pin_rows(unfinished, restored)
     with LOCK:
         for job in restored:
             job["id"] = _next_id[0]
@@ -3217,36 +3230,75 @@ def load_queue():
 _QUEUE_NO = [0]
 
 
+def pin_rows(unfinished, rows):
+    """"Stop" and a restart take rows out of the queue. If the file has other rows, the person is comparing variants:
+    such a row remembers in "pinned" the mode, quality, speed and audio it was queued with and starts with them later.
+    The only row of a file remembers nothing: "wrong mode - Stop - another mode - Compress all" uses the new mode."""
+    count = {}
+    for j in rows:
+        k = _norm(j["path"])
+        count[k] = count.get(k, 0) + 1
+    for j in unfinished:
+        if not j["pinned"] and count[_norm(j["path"])] > 1:
+            j["pinned"] = valid_opts(j["opts"])
+
+
+def settings_for(job):
+    """The current settings, with the row's own mode, quality, speed and audio if it remembers them."""
+    return dict(SETTINGS, **(job["pinned"] or {}))
+
+
 def enqueue(job, mode):
-    """Put a job into the queue with the current settings, behind everything already queued. Call it holding LOCK."""
+    """Put a job into the queue with its settings (settings_for), behind everything already queued.
+    Call it holding LOCK."""
     _QUEUE_NO[0] += 1
-    job.update(status="queued", mode=mode, settings=dict(SETTINGS), error="", note="", pct=0, queue_no=_QUEUE_NO[0],
-               opts=opts_of(SETTINGS))
+    s = settings_for(job)
+    job.update(status="queued", mode=mode, settings=s, error="", note="", pct=0, queue_no=_QUEUE_NO[0], opts=opts_of(s))
     if mode == "test":
         job["test"] = None
 
 
-def same_queued(path):
-    """Whether this file is already queued or being compressed with the current settings. Call it holding LOCK."""
-    o = opts_of(SETTINGS)
+def start_row(job, mode):
+    """Queue a waiting row if its settings allow it. Call it holding LOCK. Returns "queued"; "same" - this file is
+    already queued with the same settings; "off" - the selected mode does not work on this computer; "bad" - the mode the
+    row remembers does not (the video card was changed): the row gets the error, the other rows are not affected."""
+    s = settings_for(job)
+    if not mode_ok(s["preset"]):
+        if not job["pinned"]:
+            return "off"
+        job.update(status="error", mode=mode, error=M("api.own_mode_unavailable"), note="")
+        return "bad"
+    if mode == "full" and same_queued(job["path"], s):
+        return "same"
+    enqueue(job, mode)
+    return "queued"
+
+
+def same_queued(path, s):
+    """Whether this file is already queued or being compressed with settings s. Call it holding LOCK."""
+    o = opts_of(s)
     return any(j["status"] in ("queued", "running") and j["mode"] == "full" and j["opts"] == o
                and _norm(j["path"]) == _norm(path) for j in JOBS)
 
 
+def mode_ok(preset):
+    return bool(CAPS["presets"].get(preset, {}).get("ok"))
+
+
 def check_can_start():
-    """Compression can be started at all: FFmpeg is there and the selected mode works on this computer."""
+    """Compression can be started at all: FFmpeg is there and the modes have been checked."""
     if not FFMPEG or not FFPROBE:
         raise UserError("err.no_ffmpeg")
     if not CAPS["checked"]:
         raise UserError("api.checking")
-    if not CAPS["presets"].get(SETTINGS["preset"], {}).get("ok"):
-        raise UserError("api.mode_unavailable")
 
 
 def start_again(jid):
     """The file of a queued, running or finished row once more, with the current settings: a new row under the rows of
     this file, the old ones stay as they are. Refused if nothing new would come out of it. Returns the new row's id."""
     check_can_start()
+    if not mode_ok(SETTINGS["preset"]):
+        raise UserError("api.mode_unavailable")
     with LOCK:
         j = next((x for x in JOBS if x["id"] == jid), None)
         if not j or j["status"] not in ("queued", "running", "done", "skipped") or j.get("replaced") \
@@ -3264,7 +3316,7 @@ def start_again(jid):
     if s.get("skip") and any(opts_of(h) == opts_of(s) for _, h in own_results(path, out_dir_for(j, s))):
         raise UserError("api.same_settings")
     with LOCK:
-        if same_queued(path):  # also a double click
+        if same_queued(path, SETTINGS):  # also a double click
             raise UserError("api.same_settings")
         job = _new_job(path, now[0], dict(info))
         last = max((i for i, x in enumerate(JOBS) if _norm(x["path"]) == _norm(path)), default=len(JOBS) - 1)
@@ -3307,6 +3359,8 @@ def worker():
                                                         else "%s: %s" % (type(e).__name__, e))
         with LOCK:
             job["phase"] = ""
+            if job["status"] in ("done", "skipped", "kept"):  # this variant is finished, nothing to remember
+                job["pinned"] = None
             if job["status"] == "running":  # just in case: do not leave "running forever"
                 job["status"] = "error"
                 job["error"] = job["error"] or M("err.no_result")
@@ -3554,21 +3608,20 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/start":
             mode = "test" if b.get("mode") == "test" else "full"
             check_can_start()
-            n = same = 0
+            n = {"queued": 0, "same": 0, "off": 0, "bad": 0}  # "same" and "off" rows keep waiting
             with LOCK:
                 for j in JOBS:
                     if j["info"] and j["status"] in ("ready", "tested", "cancelled", "error"):
-                        if mode == "full" and same_queued(j["path"]):  # a second row of this file: wait for other settings
-                            same += 1
-                            continue
-                        enqueue(j, mode)
-                        n += 1
+                        n[start_row(j, mode)] += 1
+                if not (n["queued"] or n["same"] or n["bad"]) and not mode_ok(SETTINGS["preset"]):
+                    raise UserError("api.mode_unavailable")
             WAKE.set()
-            return dict({"queued": n}, **({"same": same} if same else {}))
+            return {k: v for k, v in n.items() if v or k == "queued"}
         if path == "/api/cancel":
             with LOCK:
                 if any(j["status"] == "running" for j in JOBS):
                     CUR["cancel"] = True
+                pin_rows([j for j in JOBS if j["status"] in ("running", "queued")], JOBS)
                 for j in JOBS:
                     if j["status"] == "queued":
                         j["status"] = "ready"
@@ -3609,9 +3662,10 @@ class H(BaseHTTPRequestHandler):
                 if not j["info"]:
                     raise UserError("api.unreadable", detail=j["error"] or M("api.no_info"))
                 mode = "test" if j["mode"] == "test" and not one else "full"
-                if mode == "full" and same_queued(j["path"]):
-                    raise UserError("api.same_settings")
-                enqueue(j, mode)
+                r = start_row(j, mode)
+                if r != "queued":
+                    raise UserError({"same": "api.same_settings", "off": "api.mode_unavailable",
+                                     "bad": "api.own_mode_unavailable"}[r])
             WAKE.set()
             return None
         if path == "/api/start_again":  # the same file with other settings, as a new row
@@ -4063,7 +4117,7 @@ async function addManual(){const el=$("manual");if(!el.value.trim())return;const
  const paths=[...v.matchAll(/"([^"]+)"|([^"\r\n]+)/g)].map(m=>(m[1]||m[2]).trim()).filter(Boolean); // "Copy as path" from Explorer: "a" "b"
  const r=await api("/api/add",{paths});await refresh();addDone(r)}
 $("manual").addEventListener("keydown",e=>{if(e.key==="Enter")addManual()});
-async function start(mode){const r=await api("/api/start",{mode});if(r.queued===0)toast(r.same?tr("api.same_settings"):S.jobs.some(j=>j.status==="probing")?tr("start.probing"):tr("start.nothing"));refresh()}
+async function start(mode){const r=await api("/api/start",{mode});if(r.off)toast(tr("api.mode_unavailable"));else if(r.queued===0)toast(r.bad?tr("api.own_mode_unavailable"):r.same?tr("api.same_settings"):S.jobs.some(j=>j.status==="probing")?tr("start.probing"):tr("start.nothing"));refresh()}
 async function cancel(){const j=S&&S.jobs.find(x=>x.status==="running");if(j&&j.mode!=="test"&&j.pct>2&&!confirm(tr("stop.confirm",{name:j.name,pct:nf(j.pct,0)})))return;await api("/api/cancel");refresh()}
 // ---------------- history
 let histVer=-1,histOpen=false;
@@ -4117,15 +4171,17 @@ function jobStatic(j){
  const note=msg(j.note),err=msg(j.error);
  if(note)body+=`<div class="note">${esc(note)}</div>`;
  if(err)body+=`<div class="err">${esc(err)}</div>`;
+ // a stopped variant remembers its settings; any other waiting row takes the current ones, so its old mode is not shown
+ const own=["ready","tested","cancelled","error","probing"].includes(j.status)&&j.pinned;
  const rt=(j.status==="error"||j.status==="cancelled"||j.status==="kept")&&j.info?`<button class="btn sm pri" title="${esc(tr("job.retry_title"))}" onclick="retryJob(${j.id})">${esc(tr("job.retry"))}</button>`:"";
  // "Compress all" for one file. "Retry" repeats the same thing, so after a failed or stopped Test the row gets both
- const one=j.info&&(j.status==="ready"||j.status==="tested"||(j.status==="error"||j.status==="cancelled")&&j.mode==="test")?`<button class="btn sm one" title="${esc(tr("job.go_title"))}" onclick="startOne(${j.id},this)">${esc(tr("job.go"))}</button>`:"";
+ const one=j.info&&(j.status==="ready"||j.status==="tested"||(j.status==="error"||j.status==="cancelled")&&j.mode==="test")?`<button class="btn sm one" title="${esc(tr(own?"job.go_own_title":"job.go_title"))}" onclick="startOne(${j.id},this)">${esc(tr("job.go"))}</button>`:"";
  // the same file once more with the settings chosen now: a new row, this one stays
  const again=["queued","running","done","skipped"].includes(j.status)&&!j.replaced&&!j.src_replaced?`<button class="btn sm" title="${esc(tr("job.again_title"))}" onclick="startAgain(${j.id},this)">${esc(tr("job.again"))}</button>`:"";
- const opts=["queued","running","done","skipped","kept"].includes(j.status)?optsLabel(j.opts):"";
+ const opts=["queued","running","done","skipped","kept"].includes(j.status)?optsLabel(j.opts):own?tr("job.own",{opts:optsLabel(own)}):"";
  const rm=again+(j.status!=="running"?one+rt+`<button class="btn sm" title="${esc(tr("job.remove_title"))}" onclick="removeJob(${j.id})">✕</button>`:"");
  const st=I18N.ru["status."+j.status]!=null?tr("status."+j.status):j.status;
- return `<div class="jh"><div><div class="jn">${esc(j.name)}</div><div class="meta">${meta}</div>${opts?`<div class="meta opts">${esc(opts)}</div>`:""}</div><div class="row" style="align-items:center;justify-content:flex-end"><span class="st ${esc(j.status)}">${esc(st)}</span>${rm}</div></div>${body}`;
+ return `<div class="jh"><div><div class="jn">${esc(j.name)}</div><div class="meta">${meta}</div>${opts?`<div class="meta opts"${own?` title="${esc(tr("job.own_title"))}"`:""}>${esc(opts)}</div>`:""}</div><div class="row" style="align-items:center;justify-content:flex-end"><span class="st ${esc(j.status)}">${esc(st)}</span>${rm}</div></div>${body}`;
 }
 function renderJobs(){
  const el=$("jobs");

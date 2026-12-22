@@ -1,6 +1,7 @@
 """Several results of one file (FW-035): other settings -> a new file next to the first one, the same settings -> skipped
 (or only that variant is made anew), foreign files with a variant's name stay, "Compress again", adding a file once more,
-"Replace originals" with several variants, history without "audio", restart. CPU modes. Synthetic videos only."""
+"Replace originals" with several variants, history without "audio", restart, stopped variants
+that remember their settings. CPU modes. Synthetic videos only."""
 import json
 import os
 import shutil
@@ -423,4 +424,223 @@ d1, d2 = data(v1["out_path"]), data(v2["out_path"])
 j = compress(p, quality="high", skip=False)
 check("8b imported entries do not make files ours: both stay", j["status"] == "done" and data(v1["out_path"]) == d1
       and data(v2["out_path"]) == d2 and name(j) == "clip (2).mp4", name(j))
+
+# ---------------------------------------------------------------- 9. stopped variants remember their settings ----
+HIGH, AV1 = {"quality": "high"}, {"preset": "av1", "quality": "high"}
+OPTS = [app.opts_of(dict(SET, **x)) for x in ({}, HIGH, AV1)]
+NAMES = ["clip.mp4", "clip_av1_high_fast.mp4", "clip_x265_high_fast.mp4"]
+gate = threading.Event()  # closed: compression waits at its start until "Stop"
+one_only = []  # not empty: the gate closes behind the first one
+
+
+def enc_gate(job, *x, **kw):
+    while not gate.is_set() and not app.CUR["cancel"]:
+        time.sleep(0.02)
+    if one_only:
+        one_only.clear()
+        gate.clear()
+    return orig_encode(job, *x, **kw)
+
+
+app.encode = enc_gate
+
+
+def idle():
+    return wait(lambda: not any(j["status"] in ("running", "queued") for j in app.JOBS))
+
+
+def stop():
+    route("/api/cancel")
+    idle()
+
+
+def three_queued(folder):
+    """One file queued with three sets of settings, the first one is being compressed (and waits at the gate)."""
+    gate.clear()
+    app.JOBS[:] = []
+    route("/api/settings", SET)
+    p = src_in(folder)
+    add(p)
+    one = app.JOBS[0]["id"]
+    route("/api/start_one", {"id": one})
+    for x in (HIGH, AV1):
+        route("/api/settings", dict(SET, **x))
+        route("/api/start_again", {"id": one})
+    wait(lambda: any(j["status"] == "running" for j in app.JOBS))
+    return p
+
+
+def by_opts(rows=None):
+    return sorted(((j["pinned"] or {}).get("preset"), (j["pinned"] or {}).get("quality")) for j in (rows or app.JOBS))
+
+
+ALL3 = [("av1", "high"), ("x265", "balanced"), ("x265", "high")]
+OTHER = dict(SET, quality="compact", speed="normal", audio="aac")
+
+p = three_queued("s1")
+stop()
+check("9a Stop: all three rows wait and remember their settings", sorted(j["status"] for j in app.JOBS)
+      == ["cancelled", "ready", "ready"] and by_opts() == ALL3 and outs(p) == [], [(j["status"], j["pinned"]) for j in app.JOBS])
+out9 = os.path.join(V, "s1_out")
+route("/api/settings", dict(OTHER, outdir=out9, lowprio=False))
+gate.set()
+r = route("/api/start", {"mode": "full"})
+rows = list(app.JOBS)
+check("9b Compress all in another mode: each row goes with its own settings, the folder and priority are the current ones",
+      r == {"queued": 3} and sorted(map(str, (j["opts"] for j in rows))) == sorted(map(str, OPTS))
+      and all(j["settings"]["outdir"] == out9 and j["settings"]["lowprio"] is False for j in rows), (r, [j["opts"] for j in rows]))
+check("9b ... three different files with the original modes", idle() and [j["status"] for j in rows] == ["done"] * 3
+      and sorted(os.listdir(out9)) == NAMES and all(app.probe(j["out_path"])["vcodec"]
+      == {"av1": "av1", "x265": "hevc"}[j["opts"]["preset"]] for j in rows), [j["status"] for j in rows])
+check("9c a finished row has nothing to remember any more", not any(j["pinned"] for j in rows))
+
+p = three_queued("s2")
+app.save_queue()  # the program is closed during compression
+saved = open(app.QUEUE_FILE, encoding="utf-8").read()
+stop()
+app.JOBS[:] = []
+open(app.QUEUE_FILE, "w", encoding="utf-8").write(saved)
+app.load_queue()
+check("9d restart during compression: the rows wait and remember their settings", sorted(j["status"] for j in app.JOBS)
+      == ["cancelled", "ready", "ready"] and by_opts() == ALL3, [(j["status"], j["pinned"]) for j in app.JOBS])
+restart()
+check("9e ... and after one more restart", by_opts() == ALL3, by_opts())
+route("/api/settings", OTHER)
+gate.set()
+r = route("/api/start", {"mode": "full"})
+check("9f ... Compress all makes three files with the original modes", r == {"queued": 3} and idle() and outs(p) == NAMES, outs(p))
+
+# the only row of a file: the usual "wrong mode - Stop - another mode - Compress all"
+for how in ("Stop", "restart"):
+    gate.clear()
+    app.JOBS[:] = []
+    route("/api/settings", dict(SET, **AV1))
+    p, p2 = src_in("one_" + how), src_in("one2_" + how)
+    route("/api/add", {"paths": [p, p2]})
+    route("/api/start", {"mode": "full"})
+    wait(lambda: app.JOBS[0]["status"] == "running")
+    if how == "restart":
+        app.save_queue()
+        saved = open(app.QUEUE_FILE, encoding="utf-8").read()
+    stop()
+    if how == "restart":
+        app.JOBS[:] = []
+        open(app.QUEUE_FILE, "w", encoding="utf-8").write(saved)
+        app.load_queue()
+    none = [j["pinned"] for j in app.JOBS] == [None, None]
+    route("/api/settings", SET)
+    gate.set()
+    route("/api/start", {"mode": "full"})
+    check("9g %s with one row per file: nothing is remembered, the new mode is used" % how, none and idle()
+          and [j["opts"] for j in app.JOBS] == [OPTS[0]] * 2 and outs(p) == outs(p2) == ["clip.mp4"], [j["opts"] for j in app.JOBS])
+
+# the neighbours are removed: finished ones with "Clear finished", waiting ones with the cross
+p = three_queued("s3")
+one_only.append(1)
+gate.set()
+wait(lambda: [j["status"] for j in app.JOBS].count("done") == 1 and any(j["status"] == "running" for j in app.JOBS))
+stop()
+left = [j for j in app.JOBS if j["status"] != "done"]
+route("/api/clear")
+for j in left[:-1]:
+    route("/api/remove", {"id": j["id"]})
+L = left[-1]
+mine = dict(L["pinned"] or {})
+restart()
+L = app.JOBS[0]
+check("9h the other rows were removed: the last one still remembers, after a restart too", len(app.JOBS) == 1 and len(left) == 2
+      and mine and L["pinned"] == mine, (mine, L["pinned"]))
+route("/api/settings", OTHER)
+route("/api/start_one", {"id": L["id"]})
+check("9i Compress on the row uses its settings", L["opts"] == mine)
+wait(lambda: L["status"] == "running")
+stop()
+route("/api/settings", dict(OTHER, quality="balanced"))
+gate.set()
+route("/api/retry", {"id": L["id"]})
+check("9i Stop once more, then Retry: still its settings", idle() and L["status"] == "done" and L["opts"] == mine, L["opts"])
+
+# Test, a mode that no longer works, repeats
+p = three_queued("s4")
+stop()
+A, B, C = sorted(app.JOBS, key=lambda j: OPTS.index(j["pinned"]))
+route("/api/settings", OTHER)
+seen, orig_test, orig_full = [], app.do_test, app.do_full
+app.do_test = lambda job, s: (seen.append(app.opts_of(s)), job.update(status="tested", test={"vmaf": 95}))
+try:
+    route("/api/start", {"mode": "test"})
+    idle()
+finally:
+    app.do_test = orig_test
+check("9j Test runs with the settings of each row, and the row keeps them", sorted(map(str, seen)) == sorted(map(str, OPTS))
+      and by_opts() == ALL3, seen)
+extra = src_in("s4b")
+add(extra)
+E = app.JOBS[-1]
+caps = app.CAPS["presets"]
+app.CAPS["presets"] = dict(caps, av1={"ok": False, "why": ""})
+r = route("/api/start", {"mode": "full"})
+check("9k the remembered mode doesn't work any more: a clear error on that row, the others go on", r == {"queued": 3, "bad": 1}
+      and C["status"] == "error" and C["error"]["k"] == "api.own_mode_unavailable" and C["pinned"] == OPTS[2]
+      and all(j["status"] in ("queued", "running") for j in (A, B, E)), (r, C["error"]))
+stop()
+check("9k ... Compress and Retry on that row say the same", [refused(x, {"id": C["id"]}) for x in ("/api/start_one", "/api/retry")]
+      == ["api.own_mode_unavailable"] * 2 and C["status"] == "error")
+app.CAPS["presets"] = dict(caps, x265={"ok": False, "why": ""})  # now the selected mode is the one that doesn't work
+r = route("/api/start", {"mode": "full"})
+check("9l the selected mode doesn't work: rows with their own mode go on, the others wait", r == {"queued": 1, "off": 1, "bad": 2}
+      and C["status"] in ("queued", "running") and E["status"] in ("ready", "cancelled"), (r, C["status"], E["status"]))
+check("9l ... Compress on a row without its own mode says why", refused("/api/start_one", {"id": E["id"]}) == "api.mode_unavailable")
+stop()
+app.JOBS[:] = [E]
+check("9l ... and Compress all, if there is nothing else", refused("/api/start", {"mode": "full"}) == "api.mode_unavailable")
+app.CAPS["presets"] = caps
+app.JOBS[:] = [A, B, C]
+route("/api/settings", dict(SET, **HIGH))  # the same as B
+add(p)
+check("9m adding the file shows a waiting row, as before", len(app.JOBS) == 3)
+W = app._new_job(p, os.path.getsize(p), dict(A["info"]))
+app.JOBS.insert(0, W)  # a row without its own settings, above the others
+r = route("/api/start", {"mode": "full"})
+check("9m repeats are compared by the settings of the row: only the real repeat keeps waiting", r == {"queued": 3, "same": 1}
+      and B["status"] in ("ready", "error") and [j["opts"] for j in (W, A, C)] == [OPTS[1], OPTS[0], OPTS[2]], (r, B["status"]))
+check("9m ... Compress on it says why", refused("/api/start_one", {"id": B["id"]}) == "api.same_settings")
+gate.set()
+idle()
+route("/api/settings", OTHER)
+route("/api/start_one", {"id": B["id"]})
+check("9n a result with the row's own settings is already there: skipped", idle() and B["status"] == "skipped"
+      and B["out_path"] == W["out_path"] and len(outs(p)) == 3, (B["status"], outs(p)))
+
+# "left as is" is a finished row: Retry takes the current settings, as for any other row
+p = three_queued("s5")
+stop()
+K = app.JOBS[0]
+app.do_full = lambda job, s: (job.update(opts=app.opts_of(s)), app._keep_original(job, app.M("note.interrupted")))
+try:
+    route("/api/settings", OTHER)
+    route("/api/start_one", {"id": K["id"]})
+    idle()
+    first = K["opts"]
+    route("/api/retry", {"id": K["id"]})
+    idle()
+finally:
+    app.do_full = orig_full
+check("9o a row left as is: Retry uses the current settings", first == OPTS[0] and K["opts"] == app.opts_of(OTHER)
+      and K["pinned"] is None, (first, K["opts"]))
+
+# a damaged or older list
+app.save_queue()
+q = json.load(open(app.QUEUE_FILE, encoding="utf-8"))
+bad = [None, "av1", {"preset": "av1"}, dict(OPTS[2], preset="nope"), dict(OPTS[2], quality=5), OPTS[2]]
+row = dict(q[1], status="ready")
+row.pop("pinned")
+q = [dict(row, pinned=x) for x in bad] + [dict(row, status="queued", opts=x) for x in bad] + [row]
+open(app.QUEUE_FILE, "w", encoding="utf-8").write(json.dumps(q))
+app.JOBS[:] = []
+app.load_queue()
+check("9p a damaged list: only complete settings are remembered, no row is lost", [j["pinned"] for j in app.JOBS]
+      == ([None] * 5 + [OPTS[2]]) * 2 + [None], [j["pinned"] for j in app.JOBS])
+app.JOBS[:] = []
+app.encode = orig_encode
 t.finish()

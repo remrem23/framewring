@@ -19,6 +19,9 @@ Each version is described in English first, then in Russian.
   settings as a new row, right under the old one.
 - Each row shows what the file is compressed with: mode and quality. The same goes for the history and the
   *Replace originals* window.
+- Several variants of one file survive **Stop** and a restart of the program: each row remembers the mode, quality, speed and audio
+  it was queued with, shows them ("Own settings: …"), and is compressed with them later, whatever is selected on the left. If a
+  file has only one row, it takes the current settings, as before: wrong mode → *Stop* → another mode → *Compress all*.
 
 #### Changed
 - **Skip already compressed files** now means "compressed with the same settings": mode, quality, speed and audio. With the option
@@ -38,6 +41,9 @@ Each version is described in English first, then in Russian.
 - Кнопка **«Сжать ещё раз»** у готовых, пропущенных, стоящих в очереди и сжимающихся файлов: ставит тот же файл с текущими
   настройками новой строкой, сразу под прежней.
 - В строке видно, чем сжат файл: режим и качество. То же в истории и в окне «Заменить оригиналы».
+- Несколько вариантов одного файла переживают **«Стоп»** и перезапуск программы: каждая строка помнит режим, качество, скорость и
+  звук, с которыми её поставили в очередь, показывает их («Свои настройки: …») и потом сжимается с ними, что бы ни было выбрано
+  слева. Если строка у файла одна, она, как и раньше, берёт текущие настройки: не тот режим → «Стоп» → другой режим → «Сжать всё».
 
 #### Изменено
 - **«Пропускать уже сжатые»** теперь значит «сжатые с такими же настройками»: режим, качество, скорость и звук. Если настройка
