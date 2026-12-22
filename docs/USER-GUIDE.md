@@ -20,11 +20,11 @@ The interface language follows Windows; change it in the language list in the he
 
 ## 2. Quick start
 
-1. Add videos: **Find heavy videos**, **+ Files**, **+ Folder**, paste a path into the field under the buttons, or drag files and folders onto the app window (drag & drop does not work in the browser fallback).
+1. Add videos: **Find heavy videos**, **+ Files**, **+ Folder**, paste a path into the field under the buttons, or drag files and folders onto the app window: it lights up while they are over it and then says how many were added (drag & drop does not work in the browser fallback).
 2. Pick the mode marked **recommended** (your GPU if it is suitable) and quality **Balanced**.
 3. Press **Test (2 min)**: you get a forecast of the final size and time and a VMAF quality score.
    To compare with your own eyes, open the original piece and the test result from `compressed\_tests` in full screen.
-4. Happy with it — press **Compress all**. Results appear in the `compressed` subfolder next to each original.
+4. Happy with it — press **Compress all**, or **Compress** next to a file to do only that one. Results appear in the `compressed` subfolder next to each original.
 5. Originals are **not** touched by compression. Once you have checked the result, you can put the compressed files
    in their place with **⇄ Replace originals…** — the originals go to the Windows Recycle Bin (see section 7).
 
@@ -105,8 +105,9 @@ instead, which opens the release page.
 ## 5. Compressing
 
 - **Compress all** queues every file that is not done yet. Files can be added while compression is running.
+- **Compress** next to a file queues only that file, with the current settings. Pressed on several files, they run in the order you pressed; during compression the file waits behind the current one.
 - **Stop** stops the current file and clears the queue (asks for confirmation if a file is already partly compressed). A stopped file starts from the beginning next time.
-- **↻ Retry** next to failed or cancelled files puts that file back into the queue.
+- **↻ Retry** next to failed or cancelled files puts that file back into the queue and repeats what it was doing. If that was a **Test**, there is also a **Compress** button.
 - **📂 Compressed** / **📂 Original** show the file in Explorer. **Clear finished** removes completed items from the list.
 - The list survives restarts: close the app and everything is still there next time.
 - If compression can't make a file smaller, the video is marked **Kept as is** — no result bigger than the original is
@@ -328,11 +329,11 @@ Framewring Жмых — бесплатный локальный компресс
 
 ### 2. Быстрый старт
 
-1. Добавь видео: «Найти тяжёлые видео», «+ Файлы», «+ Папка», вставь путь в поле под кнопками или перетащи файлы и папки в окно программы (в режиме браузера перетаскивание не работает).
+1. Добавь видео: «Найти тяжёлые видео», «+ Файлы», «+ Папка», вставь путь в поле под кнопками или перетащи файлы и папки в окно программы: пока они над окном, оно подсвечено, а потом скажет, сколько добавлено (в режиме браузера перетаскивание не работает).
 2. Выбери режим с пометкой **«рекомендую»** (видеокарта, если подходит) и качество **«Баланс»**.
 3. Нажми **«Тест на 2 мин»**: увидишь прогноз итогового размера и времени и оценку качества VMAF.
    Чтобы сравнить глазами, открой кусок оригинала и результат теста из папки `compressed\_tests` на полном экране.
-4. Устраивает — **«Сжать всё»**. Результат — в подпапке `compressed` рядом с каждым оригиналом.
+4. Устраивает — **«Сжать всё»** или **«Сжать»** у одного файла, если нужен только он. Результат — в подпапке `compressed` рядом с каждым оригиналом.
 5. Сжатие оригиналы **не** трогает. Когда проверишь результат, можно поставить сжатые файлы на их место кнопкой
    **«⇄ Заменить оригиналы…»** — оригиналы уйдут в корзину Windows (см. раздел 7).
 
@@ -414,8 +415,9 @@ VMAF в тесте: 95+ — разницу практически не отли�
 ### 5. Сжатие
 
 - **«Сжать всё»** ставит в очередь все ещё не сжатые файлы. Добавлять файлы можно и во время сжатия.
+- **«Сжать»** у файла ставит в очередь только его, с текущими настройками. Если нажать у нескольких, они пойдут в порядке нажатия; во время сжатия файл встаёт за текущим.
 - **«Стоп»** останавливает текущий файл и очищает очередь (спрашивает подтверждение, если файл уже частично сжат). Остановленный файл в следующий раз начнётся с начала.
-- **«↻ Повторить»** у неудачных и отменённых файлов ставит файл в очередь заново.
+- **«↻ Повторить»** у неудачных и отменённых файлов ставит файл в очередь заново и повторяет то, что с ним делали. Если это был **«Тест»**, рядом есть и кнопка **«Сжать»**.
 - **«📂 Сжатый»** / **«📂 Оригинал»** показывают файл в проводнике. «Убрать готовые из списка» убирает завершённые.
 - Список переживает перезапуск: закрыл программу — в следующий раз всё на месте.
 - Если сжатие не может сделать файл меньше, видео помечается **«Оставлен как есть»** — результат крупнее оригинала никогда

@@ -27,8 +27,9 @@ QUICK START
   3. "Test (2 min)": forecast of the final size and time, VMAF quality score.
      To compare by eye, open the files in compressed\_tests full screen.
      Under the result there is "Share result" (see below).
-  4. Happy with it - "Compress all". Results go to the "compressed"
-     subfolder next to each original ("Output folder" changes this).
+  4. Happy with it - "Compress all", or "Compress" next to one file.
+     Results go to the "compressed" subfolder next to each original
+     ("Output folder" changes this).
   5. Compression does NOT delete or modify originals. When you have checked
      the result, "Replace originals..." can put the compressed files in
      their place (see below). A short "How it works" hint is shown on
@@ -248,8 +249,9 @@ Framewring Жмых находит на дисках тяжёлые видео �
   3. «Тест на 2 мин»: прогноз размера и времени, оценка качества VMAF.
      Сравнить глазами: открой файлы из compressed\_tests на полном экране.
      Под результатом есть «Поделиться результатом» (см. ниже).
-  4. Устраивает - «Сжать всё». Результат в подпапке compressed рядом
-     с оригиналом (папку меняет настройка «Куда сохранять»).
+  4. Устраивает - «Сжать всё» или «Сжать» у одного файла. Результат в
+     подпапке compressed рядом с оригиналом (папку меняет настройка
+     «Куда сохранять»).
   5. Сжатие НЕ удаляет и не изменяет оригиналы. Когда проверишь результат,
      «Заменить оригиналы…» может поставить сжатые файлы на их место
      (см. ниже). При первом запуске показывается короткая подсказка

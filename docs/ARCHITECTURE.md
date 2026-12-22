@@ -36,7 +36,7 @@ app window (WebView2)  or  browser   ──HTTP/JSON──►  server (Threading
 | Data files (`write_json`, `read_json`, `_backup`, `BACKUP_DIR`) | atomic writes with up to 3 backup copies, one write at a time (`_WRITE_LOCK`); reading falls back to the newest good backup |
 | Queue and history (`queue_saver`, `load_queue`, `_restore_job`, `load_history`, `add_history`) | survive restarts; a damaged queue or history entry is skipped instead of preventing start; `load_queue` removes a leftover `.part.mp4` of an interrupted job |
 | Replace originals (`REPLACE`, `src_sig`, `file_sha256`, `_hkey`, `_real_path`, `has_recycle_bin`, `bin_check`, `recycle`, `in_recycle_bin`, `stream_counts`, `verify_output`, `_check_entry`, `replace_candidates`, `_replace_one`, `replace_recover`, `replace_run`) | puts verified compressed files in place of the originals the user ticked; originals go to the Recycle Bin; an interrupted replacement is finished or rolled back on start (see *Replacing originals* below) |
-| `worker` | one thread, takes `queued` jobs in order |
+| `worker` | one thread, takes `queued` jobs in the order they were queued (`queue_no`, set by `enqueue`) |
 | HTTP (`H`, `snapshot`) | API, Host and token checks, security headers |
 | `HTML` | the interface (7 languages, strings from `i18n.py` + `locales/`): settings, queue, search, history (with export/import), *Replace originals* window (`openReplace`, `renderReplace`), first-run *How it works* hint (`renderIntro`, hidden via `localStorage` `fw_intro`), donate window, bug-report window, update bar |
 | Updates (`UPDATE`, `install_kind`, `check_update`, `install_update`) | once per launch asks GitHub for the latest release; one-click update of the installed version (see *Updates* below) |
@@ -128,10 +128,11 @@ compressed with the same settings, and VMAF is computed (frames matched by numbe
 | `GET /api/status?sv=N` | state snapshot; search results are sent only if version `sv` changed; `update` (`latest`, `state`, `pct`, `err`), `install_kind` (`installer` / `portable` / `source`) and `replace` (`running`, `ver`, `items`: history entry key → `state` `queued` / `verify` / `replace` / `done` / `warn` / `error`, `pct`, `err`) |
 | `GET /api/ping`, `POST /api/show` | second launch: "is Framewring here?" / raise the window |
 | `POST /api/pick` `{kind}` | system file/folder dialog |
-| `POST /api/add` `{paths}` | add files or folders |
+| `POST /api/add` `{paths}` | add files or folders; `/api/pick` and this one answer with `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). For files dropped onto the window the same summary comes in `drops` of `/api/status`, because their paths reach Python, not the page |
 | `POST /api/settings` `{…}` | change settings (values are validated) |
 | `POST /api/start` `{mode: test/full}` | queue everything eligible |
-| `POST /api/retry` `{id}` | queue one job |
+| `POST /api/start_one` `{id}` | queue one job for compression |
+| `POST /api/retry` `{id}` | queue one job again in its last mode (Test or compression) |
 | `POST /api/cancel` | stop the current job and clear the queue |
 | `POST /api/remove` `{id}`, `/api/clear` | remove a job / all finished ones |
 | `POST /api/open` `{id, which}` or `{hist, which}` | show a file in Explorer (`which`: compressed by default, `src`, `test`) |
@@ -338,7 +339,7 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | Файлы данных (`write_json`, `read_json`, `_backup`, `BACKUP_DIR`) | атомарная запись с резервными копиями (до 3), по одной записи за раз (`_WRITE_LOCK`); при чтении испорченного файла — последняя целая копия |
 | Очередь и история (`queue_saver`, `load_queue`, `_restore_job`, `load_history`, `add_history`) | переживают перезапуск; испорченная запись очереди или истории пропускается и не мешает запуску; `load_queue` удаляет оставшийся `.part.mp4` прерванной задачи |
 | Замена оригиналов (`REPLACE`, `src_sig`, `file_sha256`, `_hkey`, `_real_path`, `has_recycle_bin`, `bin_check`, `recycle`, `in_recycle_bin`, `stream_counts`, `verify_output`, `_check_entry`, `replace_candidates`, `_replace_one`, `replace_recover`, `replace_run`) | ставит проверенные сжатые файлы на место отмеченных пользователем оригиналов; оригиналы — в корзину; прерванная замена доделывается или откатывается при запуске (см. «Замена оригиналов» ниже) |
-| `worker` | один поток, берёт задачи `queued` по порядку |
+| `worker` | один поток, берёт задачи `queued` в том порядке, в каком их поставили (`queue_no`, ставит `enqueue`) |
 | HTTP (`H`, `snapshot`) | API, проверка Host и токена, заголовки безопасности |
 | `HTML` | интерфейс (7 языков, строки из `i18n.py` + `locales/`): настройки, очередь, поиск, история (с экспортом и импортом), окно «Заменить оригиналы» (`openReplace`, `renderReplace`), подсказка «Как это работает» при первом запуске (`renderIntro`, скрывается через `localStorage` `fw_intro`), окно доната, окно «Сообщить об ошибке», полоса обновления |
 | Обновления (`UPDATE`, `install_kind`, `check_update`, `install_update`) | раз за запуск спрашивает у GitHub последний релиз; обновление установленной версии в один клик (см. «Обновления» ниже) |
@@ -431,10 +432,11 @@ attestation for the setup and the zip. Run manually, it uploads the files as a w
 | `GET /api/status?sv=N` | снимок состояния; результаты поиска отдаются, только если изменилась версия `sv`; `update` (`latest`, `state`, `pct`, `err`), `install_kind` (`installer` / `portable` / `source`) и `replace` (`running`, `ver`, `items`: ключ записи истории → `state` `queued` / `verify` / `replace` / `done` / `warn` / `error`, `pct`, `err`) |
 | `GET /api/ping`, `POST /api/show` | второй запуск: «здесь уже работает Framewring?» / показать окно |
 | `POST /api/pick` `{kind}` | системное окно выбора файлов/папки |
-| `POST /api/add` `{paths}` | добавить файлы или папки |
+| `POST /api/add` `{paths}` | добавить файлы или папки; `/api/pick` и этот запрос отвечают `added`, `bad`, `dup`, `dup_ids`, `errors` (`add_paths`). Для файлов, брошенных на окно, та же сводка приходит в `drops` из `/api/status`: их пути получает Python, а не страница |
 | `POST /api/settings` `{…}` | изменить настройки (значения проверяются) |
 | `POST /api/start` `{mode: test/full}` | поставить в очередь всё подходящее |
-| `POST /api/retry` `{id}` | поставить в очередь одну задачу |
+| `POST /api/start_one` `{id}` | поставить одну задачу на сжатие |
+| `POST /api/retry` `{id}` | поставить одну задачу ещё раз в прежнем режиме («Тест» или сжатие) |
 | `POST /api/cancel` | остановить текущую задачу и очистить очередь |
 | `POST /api/remove` `{id}`, `/api/clear` | убрать задачу / все готовые |
 | `POST /api/open` `{id, which}` или `{hist, which}` | показать файл в проводнике (`which`: сжатый по умолчанию, `src`, `test`) |

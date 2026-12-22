@@ -755,22 +755,29 @@ def _service_file(name):
 
 
 def add_path(p):
+    """Add a file or the videos of a folder. Returns the ids of the new jobs, {"dup": id} for what is already
+    in the list and {"error": message} for what could not be added."""
     p = p.strip().strip('"').strip("'")
     if not p:
         return []
     path = Path(os.path.abspath(os.path.expanduser(p)))  # a relative path would depend on the current folder
+    new = []
     if path.is_dir():
         files = sorted((f for f in path.iterdir() if f.is_file() and f.suffix.lower() in VIDEO_EXT
                         and not _service_file(f.name)), key=lambda f: f.name.lower())
+        if not files:
+            return [{"error": M("add.no_video", name=path.name or str(path))}]
     elif path.is_file():
-        files = [] if _service_file(path.name) else [path]
+        if _service_file(path.name):
+            return [{"error": M("add.service", name=path.name)}]
+        files = [path]
     else:
         return [{"error": M("err.not_found_path", path=p)}]
-    new = []
     with LOCK:
-        busy = {_norm(j["path"]) for j in JOBS if j["status"] not in ("done", "skipped")}
+        busy = {_norm(j["path"]): j["id"] for j in JOBS if j["status"] not in ("done", "skipped")}
         for f in files:
             if _norm(f) in busy:
+                new.append({"dup": busy[_norm(f)]})
                 continue
             try:
                 size = f.stat().st_size
@@ -783,7 +790,7 @@ def add_path(p):
                    "test": None, "settings": None, "mode": None}
             _next_id[0] += 1
             JOBS.append(job)
-            busy.add(_norm(f))
+            busy[_norm(f)] = job["id"]
             new.append(job)
 
     def do_probe(job, measure=False):
@@ -807,7 +814,54 @@ def add_path(p):
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as ex:
             list(ex.map(do_probe, jobs))
-    return [j if "error" in j and "id" not in j else j["id"] for j in new]
+    return [j["id"] if "id" in j else j for j in new]
+
+
+def add_paths(paths):
+    """Add several files or folders and sum up the result for the page: how many were added, how many are already in
+    the list (and where), how many could not be read as a video, what could not be added at all. One bad path does
+    not stop the rest."""
+    ids, dup, errs = [], [], []
+    for p in paths:
+        try:
+            res = add_path(p)
+        except Exception as e:
+            res = [{"error": "%s: %s" % (p, e)}]
+        for x in res:
+            if not isinstance(x, dict):
+                ids.append(x)
+            elif "dup" in x:
+                dup.append(x["dup"])
+            else:
+                errs.append(x["error"])
+    new = set(ids)
+    with LOCK:
+        bad = sum(1 for j in JOBS if j["id"] in new and j["status"] == "error")
+    return {"added": len(ids) - bad, "bad": bad, "dup": len(dup), "dup_ids": dup[:50], "errors": errs}
+
+
+# Files dropped onto the window arrive in Python, not in the page, so the page learns the result from /api/status.
+# The last few results are kept: two quick drops can both finish between two polls.
+DROPS = []
+
+
+def drop_result(res):
+    with LOCK:
+        DROPS.append(dict(res, seq=(DROPS[-1]["seq"] if DROPS else 0) + 1))
+        del DROPS[:-10]
+
+
+def dropped(files):
+    """Handle a drop: `files` is the list from the drop event, pywebview adds the full path to each one."""
+    paths, errs = [], []
+    for f in files:
+        if f.get("pywebviewFullPath"):
+            paths.append(f["pywebviewFullPath"])
+        else:
+            errs.append(M("add.no_path", name=str(f.get("name") or "?")))
+    res = add_paths(paths)
+    res["errors"] = errs + res["errors"]
+    drop_result(res)
 
 
 def out_dir_for(job, s):
@@ -3030,11 +3084,22 @@ def load_queue():
     return len(restored)
 
 
+_QUEUE_NO = [0]
+
+
+def enqueue(job, mode):
+    """Put a job into the queue with the current settings, behind everything already queued. Call it holding LOCK."""
+    _QUEUE_NO[0] += 1
+    job.update(status="queued", mode=mode, settings=dict(SETTINGS), error="", note="", pct=0, queue_no=_QUEUE_NO[0])
+    if mode == "test":
+        job["test"] = None
+
+
 def worker():
     while True:
         WAKE.wait()
-        with LOCK:
-            job = next((j for j in JOBS if j["status"] == "queued"), None)
+        with LOCK:  # in the order they were queued ("Compress all" queues in list order), not in list order
+            job = min((j for j in JOBS if j["status"] == "queued"), key=lambda j: j.get("queue_no", 0), default=None)
             if job is None:
                 WAKE.clear()
             else:
@@ -3071,7 +3136,7 @@ def worker():
 # ------------------------------------------------------------- Pickers ----
 
 VIDEO_MASK = "*.mp4 *.mkv *.mov *.avi *.webm *.flv *.ts *.m2ts *.m4v *.wmv *.mts"
-WINDOW = {"w": None}  # program window (pywebview), if run in its own window
+WINDOW = {"w": None, "dnd": False}  # program window (pywebview), if run in its own window; whether it accepts files
 _PICK_LOCK = threading.Lock()
 
 
@@ -3201,6 +3266,7 @@ def snapshot(scan_ver=None):
         running = any(j["status"] == "running" for j in JOBS)
         settings = dict(SETTINGS)
         caps = dict(CAPS)
+        drops = list(DROPS)
         target = None
         if JOBS:
             target = out_dir_for(JOBS[0], settings)
@@ -3212,6 +3278,7 @@ def snapshot(scan_ver=None):
             "replace": {"running": REPLACE["running"], "ver": REPLACE["ver"],
                         "items": dict(REPLACE["items"])}, "version": __version__, "update": {k: UPDATE[k] for k in ("latest", "state", "pct", "err")},
             "install_kind": install_kind(), "repo": REPO_URL, "donate": DONATE_URL, "window": WINDOW["w"] is not None,
+            "dnd": WINDOW["dnd"], "drops": drops,
             "hist_count": len(HISTORY["items"])}
 
 
@@ -3289,19 +3356,9 @@ class H(BaseHTTPRequestHandler):
     def route(self, path, b):
         if path == "/api/pick":
             paths = pick(b.get("kind", "files"))
-            errs = []
-            for p in paths:
-                for x in add_path(p):
-                    if isinstance(x, dict):
-                        errs.append(x["error"])
-            return {"added": len(paths), "errors": errs}  # errors: strings or {"k","p"}
+            return add_paths(paths)  # errors: strings or {"k","p"}
         if path == "/api/add":
-            errs = []
-            for p in b.get("paths", []):
-                for x in add_path(p):
-                    if isinstance(x, dict):
-                        errs.append(x["error"])
-            return {"errors": errs}
+            return add_paths(b.get("paths", []))
         if path == "/api/settings":
             global PRESET_CHOSEN
             if "preset" in b:
@@ -3328,10 +3385,7 @@ class H(BaseHTTPRequestHandler):
             with LOCK:
                 for j in JOBS:
                     if j["info"] and j["status"] in ("ready", "tested", "cancelled", "error"):
-                        j["status"], j["mode"], j["settings"] = "queued", mode, dict(SETTINGS)
-                        j["error"], j["note"], j["pct"] = "", "", 0
-                        if mode == "test":
-                            j["test"] = None
+                        enqueue(j, mode)
                         n += 1
             WAKE.set()
             return {"queued": n}
@@ -3369,7 +3423,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/scan_cancel":
             SCAN["cancel"] = True
             return None
-        if path == "/api/retry":
+        if path in ("/api/retry", "/api/start_one"):  # one file: repeat what it was doing / compress it
+            one = path == "/api/start_one"
+            if not FFMPEG or not FFPROBE:
+                raise UserError("err.no_ffmpeg")
             if not CAPS["checked"]:
                 raise UserError("api.checking")
             if not CAPS["presets"].get(SETTINGS["preset"], {}).get("ok"):
@@ -3377,14 +3434,10 @@ class H(BaseHTTPRequestHandler):
             with LOCK:
                 j = next((x for x in JOBS if x["id"] == b.get("id")), None)
                 if not j or j["status"] not in ("error", "cancelled", "ready", "tested", "kept"):
-                    raise UserError("api.cant_retry")
+                    raise UserError("api.cant_start" if one else "api.cant_retry")
                 if not j["info"]:
                     raise UserError("api.unreadable", detail=j["error"] or M("api.no_info"))
-                j["status"], j["settings"] = "queued", dict(SETTINGS)
-                j["mode"] = j["mode"] if j["mode"] in ("test", "full") else "full"
-                j["error"], j["note"], j["pct"] = "", "", 0
-                if j["mode"] == "test":
-                    j["test"] = None
+                enqueue(j, "test" if j["mode"] == "test" and not one else "full")
             WAKE.set()
             return None
         if path == "/api/remove":
@@ -3591,6 +3644,13 @@ a{color:var(--acc)}:root{color-scheme:dark}.jh .btn{white-space:nowrap}
 .sharebody{max-height:46vh;overflow:auto;white-space:pre-wrap;font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;margin:12px 0}.vm{font-weight:700}.vm.g{color:var(--acc2)}.vm.y{color:var(--warn)}.vm.r{color:var(--err)}
 .lng{font-size:12px;font-weight:400;margin-left:10px;vertical-align:middle;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px 4px;cursor:pointer}
 .lng:hover{border-color:#3a4152}
+.btn.one{color:var(--acc2);border-color:#2bd9a866}.btn.one:hover{border-color:var(--acc2);background:#2bd9a814}
+.jh>.row{justify-content:flex-end}
+.drop{position:fixed;inset:0;z-index:70;pointer-events:none;display:none;align-items:center;justify-content:center;background:#0f1115d9;padding:24px}
+.drop.on{display:flex}.drop::before{content:"";position:absolute;inset:10px;border:3px dashed var(--acc2);border-radius:18px}
+.drop b{font-size:22px;text-align:center;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--acc2);border-radius:14px;padding:18px 28px}
+.job.new{border-color:var(--acc2);background:#2bd9a81f}.job{transition:background .5s,border-color .5s}
+@media(prefers-reduced-motion:reduce){.job{transition:none}}
 </style></head><body><div class="wrap">
 <div class="top"><div><h1><span>Framewring</span><span data-t="app.suffix"></span> <small id="appver" style="font-size:12px;color:var(--mut);font-weight:400"></small><select class="lng" id="lng" data-tt="lang.title">__LANGOPTS__</select></h1>
 <div class="sub" data-t="app.sub"></div></div>
@@ -3674,6 +3734,7 @@ a{color:var(--acc)}:root{color-scheme:dark}.jh .btn{white-space:nowrap}
  <pre id="shareBody" class="sharebody"></pre>
  <div class="row"><button class="btn pri" onclick="shareGo()" data-t="report.open"></button><button class="btn" onclick="shareClose()" data-t="common.close"></button></div>
 </div></div>
+<div class="drop" id="drop"><b data-t="drop.here"></b></div>
 <div class="toast" id="toast"></div>
 <script>
 const T="__TOKEN__";let S=null;
@@ -3703,8 +3764,33 @@ function setHTML(el,h){if(el._h!==h){el.innerHTML=h;el._h=h}}
 async function api(p,b){try{const r=await fetch(p,{method:"POST",headers:{"X-Token":T,"Content-Type":"application/json"},body:JSON.stringify(b||{})});const j=await r.json().catch(()=>({}));if(r.status===403){stale();return {}}if(!r.ok)toast(j.msg?msg(j.msg):(j.error||tr("err.generic")));return j}catch(e){toast(tr("err.no_response"));return {}}}
 function stale(){document.body.innerHTML=`<div style="padding:40px;font-size:16px">${esc(tr("stale.text"))}</div>`}
 function toasts(a){a=(a||[]).map(msg).filter(Boolean);if(a.length)toast(a.slice(0,4).join(" · ")+(a.length>4?` (+${a.length-4})`:""))}
-// drag and drop: without this the window would open the video itself instead of the program
-["dragover","drop"].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();if(ev==="drop"&&!S?.window)toast(tr("drop.browser"))}));
+// drag and drop. preventDefault: without it the window would open the video itself instead of the program.
+// The paths go from the window straight to Python (on_drop), the result comes back in /api/status (drops).
+// Capture phase: pywebview stops the drop event at the document. In the browser there is no highlight: files can't be added there.
+const hasFiles=e=>!!e.dataTransfer&&[...e.dataTransfer.types].includes("Files");
+const canDrop=()=>!!(S?.dnd&&window.pywebview); // this very page is in the program window, and the window gets the paths
+function dropHint(on){const d=$("drop");if(d)d.classList.toggle("on",on)}
+["dragenter","dragover"].forEach(ev=>window.addEventListener(ev,e=>{e.preventDefault();if(canDrop()&&hasFiles(e)){e.dataTransfer.dropEffect="copy";dragT=Date.now();dropHint(true)}},true));
+window.addEventListener("dragleave",e=>{if(!e.relatedTarget)dropHint(false)},true); // null: the pointer left the window or the drag was cancelled
+// a safety net, so that the highlight can never stay: the mouse moves in the page again and no dragover came for a while - the drag is over
+["pointermove","pointerdown"].forEach(ev=>window.addEventListener(ev,()=>{if(Date.now()-dragT>500)dropHint(false)},true));
+window.addEventListener("drop",e=>{e.preventDefault();dropHint(false);if(!hasFiles(e))return;
+ if(!canDrop()){toast(tr("drop.browser"));return}
+ toast(tr("add.adding"),60000);wantNew=true;dropWait(dropSeen)},true);
+let dropSeen=null,dragT=0,wantNew=false; // wantNew: show the first new row (files were added by hand, not from the search)
+async function dropWait(n){for(let i=0;i<12&&dropSeen===n;i++){await new Promise(r=>setTimeout(r,250));await refresh()}} // the usual poll goes on after that
+function takeDrops(){const d=S.drops||[],last=d.length?d[d.length-1].seq:0;
+ if(dropSeen!==null)for(const r of d)if(r.seq>dropSeen)addDone(r);
+ dropSeen=last}
+// the result of adding: "Added: 3 · Already in the list: 1 · ..."
+function addDone(r){wantNew=false;
+ const a=[["add.done",r.added],["add.dup",r.dup],["add.bad",r.bad]].filter(x=>x[1]).map(([k,n])=>tr(k,{n:String(n)}));
+ if(a.length||(r.errors||[]).length)toasts(a.concat(r.errors||[]));else if(r.added===0)$("toast").style.display="none"; // the picker was closed
+ if(!r.added&&!r.bad&&r.dup)flash(r.dup_ids,true)}
+function flash(ids,scroll){const m=$("jobs")._map,el=ids.map(i=>m&&m.get(i)).filter(Boolean);if(!el.length)return;
+ if(scroll){const b=el[0].getBoundingClientRect(),c=$("rcol").getBoundingClientRect();
+  if(b.top<Math.max(0,c.top)||b.bottom>innerHeight-70)el[0].scrollIntoView({block:"center",behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"})}
+ el.forEach(n=>{n.classList.add("new");clearTimeout(n._f);n._f=setTimeout(()=>n.classList.remove("new"),2500)})}
 function donate(on){const d=$("donate");if(d)d.classList.toggle("on",on)}
 function report(on){const d=$("report");if(d)d.classList.toggle("on",on)}
 async function histExport(){const r=await api("/api/hist_export");if(r.path)toast(tr("hist.exported",{path:r.path}))}
@@ -3780,7 +3866,7 @@ async function share(id){const r=await api("/api/share_preview",{id});if(!r.fiel
 function shareClose(){const d=$("share");if(d)d.classList.remove("on");shareId=null}
 async function shareGo(){const id=shareId;shareClose();if(id!=null)await api("/api/share",{id})} // closed first: a double click can't open two tabs
 async function openUrl(u){if(u)await api("/api/url",{url:u})}
-function toast(m){const t=$("toast");if(!t)return;t.textContent=m;t.style.display="block";clearTimeout(t._h);t._h=setTimeout(()=>t.style.display="none",5000)}
+function toast(m,ms){const t=$("toast");if(!t)return;t.textContent=m;t.style.display="block";clearTimeout(t._h);t._h=setTimeout(()=>t.style.display="none",ms||5000)}
 const gb=b=>{const n=Math.abs(b||0),sg=b<0?"−":"";return sg+(n>=1e9?nf(n/1e9,2)+" "+tr("unit.gb"):n>=1e7?nf(n/1e6,0)+" "+tr("unit.mb"):nf(n/1e6,1)+" "+tr("unit.mb"))};
 const tm=s=>{if(s==null||!isFinite(s))return"—";s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return h?tr("time.hm",{h:String(h),m:String(m)}):m?tr("time.ms",{m:String(m),s:String(x)}):tr("time.s",{s:String(x)})};
 const dur=s=>{s=Math.round(s||0);return`${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`};
@@ -3790,10 +3876,10 @@ const isExp=k=>!!(S&&S.unverified&&S.unverified.includes(k)); // mode not yet te
 const presetTitle=k=>I18N.ru["preset."+k+".title"]!=null?tr("preset."+k+".title"):k;
 let pending=0,sver=0;
 async function setS(k,v){S.settings[k]=v;sver++;pending++;renderSettings();try{await api("/api/settings",{[k]:v})}finally{pending--}}
-async function pick(kind){toast(S.window?tr("pick.opening"):tr("pick.opening_browser"));const r=await api("/api/pick",{kind});toasts(r.errors);refresh()}
-async function addManual(){const el=$("manual");if(!el.value.trim())return;const v=el.value;el.value="";toast(tr("add.adding"));
+async function pick(kind){toast(S.window?tr("pick.opening"):tr("pick.opening_browser"));wantNew=true;const r=await api("/api/pick",{kind});await refresh();addDone(r)}
+async function addManual(){const el=$("manual");if(!el.value.trim())return;const v=el.value;el.value="";toast(tr("add.adding"),60000);wantNew=true;
  const paths=[...v.matchAll(/"([^"]+)"|([^"\r\n]+)/g)].map(m=>(m[1]||m[2]).trim()).filter(Boolean); // "Copy as path" from Explorer: "a" "b"
- const r=await api("/api/add",{paths});toasts(r.errors);refresh()}
+ const r=await api("/api/add",{paths});await refresh();addDone(r)}
 $("manual").addEventListener("keydown",e=>{if(e.key==="Enter")addManual()});
 async function start(mode){const r=await api("/api/start",{mode});if(r.queued===0)toast(S.jobs.some(j=>j.status==="probing")?tr("start.probing"):tr("start.nothing"));refresh()}
 async function cancel(){const j=S&&S.jobs.find(x=>x.status==="running");if(j&&j.mode!=="test"&&j.pct>2&&!confirm(tr("stop.confirm",{name:j.name,pct:nf(j.pct,0)})))return;await api("/api/cancel");refresh()}
@@ -3811,6 +3897,7 @@ async function loadHist(){const r=await api("/api/history");if(!r.items)return;h
   <div class="meta">${esc(pr?presetTitle(x.preset):(x.preset||tr("hist.unknown_mode")))}${x.secs?`<br>${esc(tr("hist.took",{t:tm(x.secs)}))}`:""}</div>
   <div class="row" style="flex-wrap:nowrap"><button class="btn sm" title="${esc(tr("btn.open_out_title"))}" onclick="api('/api/open',{hist:${x.idx}})">${esc(tr("btn.open_out"))}</button>${x.replaced?`<span class="meta" style="text-align:center">${esc(tr("hist.in_bin"))}</span>`:`<button class="btn sm" title="${esc(tr("btn.open_src_title"))}" onclick="api('/api/open',{hist:${x.idx},which:'src'})">${esc(tr("btn.open_src"))}</button>`}</div></div>`}).join(""))}
 async function retryJob(id){await api("/api/retry",{id});refresh()}
+async function startOne(id,b){b.disabled=true;await api("/api/start_one",{id});await refresh();b.disabled=false} // disabled: a double click is one start
 async function removeJob(id){await api("/api/remove",{id});refresh()}
 let builtSettings=false;
 function renderSettings(){
@@ -3846,18 +3933,21 @@ function jobStatic(j){
  if(note)body+=`<div class="note">${esc(note)}</div>`;
  if(err)body+=`<div class="err">${esc(err)}</div>`;
  const rt=(j.status==="error"||j.status==="cancelled"||j.status==="kept")&&j.info?`<button class="btn sm pri" title="${esc(tr("job.retry_title"))}" onclick="retryJob(${j.id})">${esc(tr("job.retry"))}</button>`:"";
- const rm=j.status!=="running"?rt+`<button class="btn sm" title="${esc(tr("job.remove_title"))}" onclick="removeJob(${j.id})">✕</button>`:"";
+ // "Compress all" for one file. "Retry" repeats the same thing, so after a failed or stopped Test the row gets both
+ const one=j.info&&(j.status==="ready"||j.status==="tested"||(j.status==="error"||j.status==="cancelled")&&j.mode==="test")?`<button class="btn sm one" title="${esc(tr("job.go_title"))}" onclick="startOne(${j.id},this)">${esc(tr("job.go"))}</button>`:"";
+ const rm=j.status!=="running"?one+rt+`<button class="btn sm" title="${esc(tr("job.remove_title"))}" onclick="removeJob(${j.id})">✕</button>`:"";
  const st=I18N.ru["status."+j.status]!=null?tr("status."+j.status):j.status;
  return `<div class="jh"><div><div class="jn">${esc(j.name)}</div><div class="meta">${meta}</div></div><div class="row" style="align-items:center"><span class="st ${esc(j.status)}">${esc(st)}</span>${rm}</div></div>${body}`;
 }
 function renderJobs(){
  const el=$("jobs");
+ const first=!el._seen,fresh=[];el._seen=true; // the list restored at startup is not "new"
  if(!S.jobs.length){el._map=null;setHTML(el,`<div class="empty">${esc(tr("jobs.empty1"))}<br>${esc(tr("jobs.empty2"))}</div>`);return}
  if(!el._map){el.innerHTML="";el._h=null;el._map=new Map()}
  const seen=new Set();
  S.jobs.forEach((j,idx)=>{
   let n=el._map.get(j.id);
-  if(!n){n=document.createElement("div");n.className="job";n.innerHTML=`<div class="js"></div><div class="jp" style="display:none"><div class="bar"><i></i></div><div class="meta"></div></div>`;n._s=n.firstChild;n._p=n.lastChild;n._bar=n._p.querySelector("i");n._m=n._p.querySelector(".meta");el._map.set(j.id,n)}
+  if(!n){n=document.createElement("div");n.className="job";n.innerHTML=`<div class="js"></div><div class="jp" style="display:none"><div class="bar"><i></i></div><div class="meta"></div></div>`;n._s=n.firstChild;n._p=n.lastChild;n._bar=n._p.querySelector("i");n._m=n._p.querySelector(".meta");el._map.set(j.id,n);if(!first)fresh.push(j.id)}
   if(el.children[idx]!==n)el.insertBefore(n,el.children[idx]||null);
   seen.add(j.id);
   setHTML(n._s,jobStatic(j));
@@ -3870,6 +3960,7 @@ function renderJobs(){
    n._m.textContent=[msg(j.phase),nf(j.pct,1)+"%",j.fps?nf(j.fps,0)+" fps":"",tr("progress.speed",{v:j.speed?nf(j.speed,2)+"×":"—"}),tr("progress.left",{t:tm(j.eta)}),tr("progress.elapsed",{t:tm(j.elapsed)}),j.cur_size?tr("progress.so_far",{size:gb(j.cur_size)}):""].filter(Boolean).join(" · ")}
  });
  for(const [id,n] of el._map)if(!seen.has(id)){n.remove();el._map.delete(id)}
+ if(fresh.length){flash(fresh,wantNew);wantNew=false}
 }
 function render(){renderUpd();repTick();renderIntro();
  const c=S.caps;$("ver").textContent=c.ffmpeg?(c.version||tr("ver.found")).replace(/Copyright.*/,"").slice(0,60):tr("ver.missing");
@@ -3949,6 +4040,7 @@ async function refresh(){
   if(pending||v!==sver)d.settings=S?S.settings:d.settings; // do not roll back the setting that was just chosen
   S=d;const want=S.settings.lang||S.sys_lang;const lg=I18N[want]?want:"en";
   if(lg!==LANG){LANG=lg;histVer=-1;applyStatic()}else render();
+  takeDrops();
   renderScan(d.scan);if(histOpen&&d.hist_ver!==histVer)loadHist()}
  catch(e){$("ver").textContent=tr("ver.no_response")}
 }
@@ -4381,13 +4473,14 @@ def run_window(url):
     loaded, timed_out = threading.Event(), []
 
     def on_drop(e):  # files or folders dragged into the window
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        if not files:  # text or a link
+            return
         try:
-            for f in e.get("dataTransfer", {}).get("files", []):
-                fp = f.get("pywebviewFullPath")
-                if fp:
-                    add_path(fp)
+            dropped(files)
         except Exception as ex:
             print(" drop: %s" % ex)
+            drop_result({"errors": [str(ex)]})  # the page is waiting for an answer
 
     def on_loaded():
         loaded.set()
@@ -4395,6 +4488,7 @@ def run_window(url):
         try:
             from webview.dom import DOMEventHandler
             win.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+            WINDOW["dnd"] = True
         except Exception as ex:
             print(tr("con.dnd_unavail", e=str(ex)))
 
