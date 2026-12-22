@@ -30,6 +30,9 @@ QUICK START
   4. Happy with it - "Compress all", or "Compress" next to one file.
      Results go to the "compressed" subfolder next to each original
      ("Output folder" changes this).
+     To compare modes on one file, choose other settings and press
+     "Compress again": the new result is saved next to the first one, with
+     the settings in its name (clip.mp4, clip_x265_high.mp4).
   5. Compression does NOT delete or modify originals. When you have checked
      the result, "Replace originals..." can put the compressed files in
      their place (see below). A short "How it works" hint is shown on
@@ -252,6 +255,9 @@ Framewring Жмых находит на дисках тяжёлые видео �
   4. Устраивает - «Сжать всё» или «Сжать» у одного файла. Результат в
      подпапке compressed рядом с оригиналом (папку меняет настройка
      «Куда сохранять»).
+     Сравнить режимы на одном файле: выбери другие настройки и нажми
+     «Сжать ещё раз». Новый результат ляжет рядом с первым, с настройками
+     в имени (clip.mp4, clip_x265_high.mp4).
   5. Сжатие НЕ удаляет и не изменяет оригиналы. Когда проверишь результат,
      «Заменить оригиналы…» может поставить сжатые файлы на их место
      (см. ниже). При первом запуске показывается короткая подсказка

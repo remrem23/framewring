@@ -8,6 +8,52 @@ Each version is described in English first, then in Russian.
 
 ## [Unreleased]
 
+### English
+
+#### Added
+- **Try several modes on one file and compare.** A result made with other settings no longer runs into "already compressed"
+  and doesn't replace the previous one: it is saved next to it, with the settings in the name. The first result is still
+  `clip.mp4`, the next ones are `clip_x265_high.mp4`, `clip_nvenc_av1_balanced.mp4` and so on (speed and audio are added only
+  if they aren't the default ones).
+- A **Compress again** button on finished, skipped, queued and running files: it queues the same file with the current
+  settings as a new row, right under the old one.
+- Each row shows what the file is compressed with: mode and quality. The same goes for the history and the
+  *Replace originals* window.
+- Several variants of one file survive **Stop** and a restart of the program: each row remembers the mode, quality, speed and audio
+  it was queued with, shows them ("Own settings: …"), and is compressed with them later, whatever is selected on the left. If a
+  file has only one row, it takes the current settings, as before: wrong mode → *Stop* → another mode → *Compress all*.
+
+#### Changed
+- **Skip already compressed files** now means "compressed with the same settings": mode, quality, speed and audio. With the option
+  off, only the result with these very settings is replaced.
+- Adding or dropping a file that is queued, being compressed or finished adds a new row. If it is still waiting to be started,
+  its row is shown, as before.
+- *Replace originals* lists every result of an original, and only one of them can be ticked. After the replacement the others are
+  marked and not offered. *Tick those without warnings* leaves such files for you to choose.
+- The total in the history counts a file with several results once.
+
+### Русский
+
+#### Добавлено
+- **Один файл можно сжать разными режимами и сравнить.** Результат с другими настройками больше не упирается в «уже был сжат» и не
+  заменяет прежний: он ложится рядом, с настройками в имени. Первый результат, как и раньше, `clip.mp4`, следующие —
+  `clip_x265_high.mp4`, `clip_nvenc_av1_balanced.mp4` и так далее (скорость и звук дописываются, только если они не обычные).
+- Кнопка **«Сжать ещё раз»** у готовых, пропущенных, стоящих в очереди и сжимающихся файлов: ставит тот же файл с текущими
+  настройками новой строкой, сразу под прежней.
+- В строке видно, чем сжат файл: режим и качество. То же в истории и в окне «Заменить оригиналы».
+- Несколько вариантов одного файла переживают **«Стоп»** и перезапуск программы: каждая строка помнит режим, качество, скорость и
+  звук, с которыми её поставили в очередь, показывает их («Свои настройки: …») и потом сжимается с ними, что бы ни было выбрано
+  слева. Если строка у файла одна, она, как и раньше, берёт текущие настройки: не тот режим → «Стоп» → другой режим → «Сжать всё».
+
+#### Изменено
+- **«Пропускать уже сжатые»** теперь значит «сжатые с такими же настройками»: режим, качество, скорость и звук. Если настройка
+  выключена, заменяется только результат с этими же настройками.
+- Если добавить или перетащить файл, который уже в очереди, сжимается или готов, появится новая строка. Если он ещё ждёт
+  запуска, показывается его строка, как раньше.
+- В окне «Заменить оригиналы» видны все результаты одного оригинала, отметить можно только один. После замены остальные помечены и
+  не предлагаются. «Отметить без предупреждений» такие файлы не трогает: выбираешь сам.
+- В итоге истории файл с несколькими результатами считается один раз.
+
 ## [1.1.0] — 2026-12-22
 
 ### English

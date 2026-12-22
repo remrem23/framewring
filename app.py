@@ -754,9 +754,20 @@ def _service_file(name):
     return n.endswith(".part.mp4") or n.endswith(".framewring-new.mp4")
 
 
+def _new_job(path, size, info=None):
+    """A new row for the list (not in it yet). Call it holding LOCK: it takes the next id."""
+    job = {"id": _next_id[0], "path": str(path), "name": Path(path).name, "size": size,
+           "status": "ready" if info else "probing", "info": info, "error": "", "note": "", "pct": 0, "fps": 0,
+           "speed": 0, "eta": None, "cur_size": 0, "elapsed": 0, "phase": "", "out_path": "", "out_size": 0,
+           "test": None, "settings": None, "mode": None, "opts": None, "pinned": None}
+    _next_id[0] += 1
+    return job
+
+
 def add_path(p):
-    """Add a file or the videos of a folder. Returns the ids of the new jobs, {"dup": id} for what is already
-    in the list and {"error": message} for what could not be added."""
+    """Add a file or the videos of a folder. Returns the ids of the new jobs, {"dup": id} for what already waits
+    in the list and {"error": message} for what could not be added. A file that is queued, being compressed or finished
+    gets a new row: that is how the same file is compressed once more with other settings."""
     p = p.strip().strip('"').strip("'")
     if not p:
         return []
@@ -774,23 +785,20 @@ def add_path(p):
     else:
         return [{"error": M("err.not_found_path", path=p)}]
     with LOCK:
-        busy = {_norm(j["path"]): j["id"] for j in JOBS if j["status"] not in ("done", "skipped")}
+        waiting = {_norm(j["path"]): j["id"] for j in JOBS
+                   if j["status"] in ("probing", "ready", "tested", "cancelled", "error")}
         for f in files:
-            if _norm(f) in busy:
-                new.append({"dup": busy[_norm(f)]})
+            if _norm(f) in waiting:
+                new.append({"dup": waiting[_norm(f)]})
                 continue
             try:
                 size = f.stat().st_size
             except OSError as e:
                 new.append({"error": "%s: %s" % (f.name, e)})
                 continue
-            job = {"id": _next_id[0], "path": str(f), "name": f.name, "size": size,
-                   "status": "probing", "info": None, "error": "", "note": "", "pct": 0, "fps": 0, "speed": 0,
-                   "eta": None, "cur_size": 0, "elapsed": 0, "phase": "", "out_path": "", "out_size": 0,
-                   "test": None, "settings": None, "mode": None}
-            _next_id[0] += 1
+            job = _new_job(f, size)
             JOBS.append(job)
-            busy[_norm(f)] = job["id"]
+            waiting[_norm(f)] = job["id"]
             new.append(job)
 
     def do_probe(job, measure=False):
@@ -885,8 +893,38 @@ def _same_file(a, b):
         return _norm(a) == _norm(b)
 
 
-def out_path_for(job, s):
-    """Where to write the result. Main rule: never overwrite someone else's file, let alone the original."""
+def opts_of(x):
+    """What a result is compressed with: mode, quality, speed and audio, from the settings or from a history entry.
+    Two results of one file are the same variant only if all four are equal. History of 1.1.0 and older does not say
+    which audio was chosen: taken as "auto". An entry without a mode never equals any settings."""
+    o = {k: x.get(k) for k in ("preset", "quality", "speed", "audio")}
+    o["audio"] = o["audio"] or "auto"
+    if o["preset"] == "vt_hevc":  # the Mac mode has no speeds: the setting changes nothing
+        o["speed"] = "normal"
+    return o
+
+
+def valid_opts(x):
+    """opts_of(x), or None if x (from a saved list) is not a complete set of settings this version knows."""
+    if not isinstance(x, dict):
+        return None
+    o = opts_of(x)
+    return o if len(clean_settings(o)) == len(o) else None
+
+
+def variant_tag(o):
+    """The part of the file name that tells one variant from another: "x265_high", "nvenc_av1_balanced_slow_aac".
+    Speed and audio are named only when they are not the default ones."""
+    return "_".join([o["preset"], o["quality"]] + ([o["speed"]] if o["speed"] != "normal" else [])
+                    + ([o["audio"]] if o["audio"] != "auto" else []))
+
+
+def out_path_for(job, s, test=False):
+    """Where to write the result. Main rule: never overwrite someone else's file, let alone the original.
+    The first result of a file is "clip.mp4". If the folder already has our result of this file made with the same
+    settings, that is the one (skipped or made anew); if there are only results with other settings, the new one goes
+    next to them with the settings in its name: "clip_x265_high.mp4".
+    test: a base for the names of Test files, they carry the settings anyway."""
     d = out_dir_for(job, s)
     src = Path(job["path"])
     ks = _norm(src)
@@ -905,6 +943,13 @@ def out_path_for(job, s):
                 stem = "%s_%s" % (src.stem, src.suffix.lstrip(".").lower())
         except OSError:
             pass
+    if not test:
+        own = own_results(src, d)
+        for o, h in own:
+            if opts_of(h) == opts_of(s):
+                return o
+        if own:
+            stem = "%s_%s" % (stem, variant_tag(opts_of(s)))
     # An existing file is ours only if the history proves it: an entry for THIS source whose fingerprints match both
     # the current source and the current file. A same-name file is otherwise foreign - identical names from different
     # memory cards (GH010001.MP4), or a reused import folder where the same path now holds another video.
@@ -915,11 +960,26 @@ def out_path_for(job, s):
         with LOCK:
             owner = OUT_OWNERS.get(_norm(o))
         if owner in (None, ks) and not _same_file(o, src):
-            if not os.path.lexists(str(o)) or _own_result(src, o):
+            if not os.path.lexists(str(o)) or (test and _own_result(src, o)):
                 break
         o = base.with_name("%s (%d).mp4" % (base.stem, n))
         n += 1
     return o
+
+
+def own_results(src, d):
+    """Our results of the current `src` lying in folder `d`, the newest first: [(path, history entry)]."""
+    nd, outs = _norm(d), {}
+    with LOCK:
+        for h in reversed(_hist_index()[1].get(_norm(src), ())):
+            if not h.get("imported") and not h.get("replaced") and _norm(os.path.dirname(h["out"])) == nd:
+                outs.setdefault(_norm(h["out"]), h["out"])
+    res = []
+    for o in outs.values():
+        h = _own_result(src, o)
+        if h and not _same_file(o, src):
+            res.append((Path(o), h))
+    return res
 
 
 def _own_result(src, out):
@@ -931,7 +991,7 @@ def _own_result(src, out):
         return None
     key = (_norm(src), _norm(out))
     with LOCK:
-        for h in reversed(_hist_index().get(key, ())):
+        for h in reversed(_hist_index()[0].get(key, ())):
             if not h.get("imported") and not h.get("replaced") and _sigs_match(h, ss, so):
                 return dict(h)
     return None
@@ -954,21 +1014,23 @@ def _sigs_match(h, ss, so):
     return hs[0] == ss[0] and ho[0] == so[0] and abs(d) == 3600 and so[1] - ho[1] == d
 
 
-_HIST_IDX = {"key": None, "idx": {}}
+_HIST_IDX = {"key": None, "idx": ({}, {})}
 
 
 def _hist_index():
-    """(norm src, norm out) -> history entries (oldest first). Rebuilt when the history changes, so looking up a
-    candidate result name (also from the parallel scan threads) does not walk the whole history. Call under LOCK.
-    The entries are the live dicts: changes of their fields are seen without a rebuild."""
+    """Two maps to history entries (oldest first): by (norm src, norm out) and by norm src. Rebuilt when the history
+    changes, so looking up a candidate result name (also from the parallel scan threads) does not walk the whole
+    history. Call under LOCK. The entries are the live dicts: changes of their fields are seen without a rebuild."""
     items = HISTORY["items"]
     k = (id(items), len(items), HISTORY["ver"])
     if _HIST_IDX["key"] != k:
-        idx = {}
+        pairs, by_src = {}, {}
         for h in items:
             if isinstance(h, dict) and isinstance(h.get("src"), str) and isinstance(h.get("out"), str):
-                idx.setdefault((_norm(h["src"]), _norm(h["out"])), []).append(h)
-        _HIST_IDX.update(key=k, idx=idx)
+                ns = _norm(h["src"])
+                pairs.setdefault((ns, _norm(h["out"])), []).append(h)
+                by_src.setdefault(ns, []).append(h)
+        _HIST_IDX.update(key=k, idx=(pairs, by_src))
     return _HIST_IDX["idx"]
 
 
@@ -1557,7 +1619,7 @@ def _scan_one(item):
         return
     est = estimate(info, size)
     try:
-        has_out = out_path_for({"path": path}, dict(SETTINGS)).exists()
+        has_out = bool(own_results(path, out_dir_for({"path": path}, dict(SETTINGS))))  # with any settings
     except OSError:
         has_out = False
     p = Path(path)
@@ -1957,13 +2019,13 @@ def free_bytes(d):
         return None
 
 
-def finalize(part, out, job):
+def finalize(part, out, job, s):
     """part -> out. Right after writing, a big file is often held by an antivirus (scanning) or Explorer
     (building a preview), and the final file may be open in a player. This used to give an "Error" after
     an hour of compression. Now we wait, say what is happening, and in the worst case leave the finished file as is.
-    Never overwrites a file it cannot prove to be our own earlier result of this source: a file that appeared at
-    the target during compression (a foreign one, or one a replace has just put there) stays, and the result gets
-    a free name."""
+    Never overwrites a file it cannot prove to be our own earlier result of this source with the same settings: a file
+    that appeared at the target during compression (a foreign one, another variant, or one a replace has just put
+    there) stays, and the result gets a free name."""
     t0 = time.time()
     alt = None
 
@@ -1979,8 +2041,9 @@ def finalize(part, out, job):
     while True:
         target = alt or out
         try:
-            if os.path.lexists(str(target)) and _own_result(job["path"], target):
-                os.replace(str(part), str(target))  # our own earlier result of this same source: re-compressed
+            old = _own_result(job["path"], target) if os.path.lexists(str(target)) else None
+            if old and opts_of(old) == opts_of(s):
+                os.replace(str(part), str(target))  # our own earlier result, the same variant: re-compressed
             else:
                 _move_new(part, target)
             if alt:
@@ -2049,14 +2112,18 @@ def _keep_original(job, note):
 
 
 def do_full(job, s):
+    with LOCK:
+        job["opts"] = opts_of(s)
     out = out_path_for(job, s)
     if _same_file(out, job["path"]):  # should not happen, but the original is the most valuable
         with LOCK:
             job["status"], job["error"] = "error", M("err.same_as_src")
         return
     out.parent.mkdir(parents=True, exist_ok=True)
-    if s.get("skip") and out.exists() and _own_result(job["path"], out):  # only our result of THIS source
+    old = _own_result(job["path"], out) if s.get("skip") and out.exists() else None
+    if old and opts_of(old) == opts_of(s):  # only our result of THIS source, made with the same settings
         with LOCK:
+            job["src_sig"] = _sig_or_none(job["path"])
             OUT_OWNERS[_norm(out)] = _norm(job["path"])
             job["status"], job["out_path"], job["out_size"] = "skipped", str(out), out.stat().st_size
         return
@@ -2119,7 +2186,7 @@ def do_full(job, s):
     if ok:
         with LOCK:
             job["phase"], job["fin"] = M("phase.save"), None
-        out = finalize(part, out, job)
+        out = finalize(part, out, job, s)
         with LOCK:
             OUT_OWNERS[_norm(out)] = _norm(job["path"])
         try:  # modification date as in the original: sorting by date in Explorer stays intact
@@ -2142,6 +2209,10 @@ def do_full(job, s):
                 add_note(job, M("note.image_subs", codecs=", ".join(sorted(set(img)))))
         with LOCK:
             job["status"], job["pct"], job["out_path"], job["out_size"] = "done", 100, str(out), out.stat().st_size
+            for j in JOBS:  # the same variant made anew ("skip" is off): an older row shows the same file
+                if j is not job and j["status"] in ("done", "skipped") and j["out_path"] and \
+                        _norm(j["out_path"]) == _norm(out):
+                    j["out_size"] = job["out_size"]
         tst = job.get("test") or {}
         # VMAF of the test is used only if the test had the same mode and quality as the compression
         # and was made on this very file (same fingerprint: the file was not swapped between the Test and now)
@@ -2159,7 +2230,8 @@ def do_full(job, s):
                      "src_codec": (job["info"] or {}).get("vcodec"),
                      "vmaf": tv,
                      "size": job["size"], "out_size": job["out_size"], "duration": job["info"]["duration"],
-                     "preset": s["preset"], "quality": s["quality"], "speed": s["speed"], "secs": round(took, 1)})
+                     "preset": s["preset"], "quality": s["quality"], "speed": s["speed"], "audio": s.get("audio") or "auto",
+                     "secs": round(took, 1)})
     else:
         _rm(part)
         with LOCK:
@@ -2502,11 +2574,23 @@ def _tmp_for(src):
     return Path(src).with_name(Path(src).stem + ".framewring-new.mp4")
 
 
+def _other_replaced(h):
+    """Whether another variant has already taken the place of the very original of entry h (the same fingerprint).
+    If the person has put the original back from the Recycle Bin, it can be replaced again."""
+    sig = h.get("src_sig")
+    if not sig:
+        return False
+    with LOCK:
+        other = any(x.get("replaced") and x.get("src_sig") == sig and _hkey(x) != _hkey(h)
+                    for x in _hist_index()[1].get(_norm(h["src"]), ()))
+    return other and _sig_or_none(h["src"]) != sig
+
+
 def _check_entry(h):
     """Blocks and warnings for one history entry (a fresh check of files on disk)."""
     src, o = h.get("src"), h.get("out")
     c = {"key": _hkey(h), "name": h.get("name") or Path(src).name, "src": src, "out": o,
-         "size": h.get("size") or 0, "out_size": h.get("out_size") or 0, "warn": [], "block": []}
+         "size": h.get("size") or 0, "out_size": h.get("out_size") or 0, "opts": opts_of(h), "warn": [], "block": []}
     if h.get("imported"):
         # from a foreign history file: authenticity cannot be confirmed. Its paths are not even looked at:
         # opening the window must not reach out to a \\server path written in that file (Windows would send
@@ -2515,6 +2599,9 @@ def _check_entry(h):
         return c
     if h.get("replaced"):
         c["block"].append(M("rep.b.replaced"))
+        return c
+    if _other_replaced(h):
+        c["block"].append(M("rep.b.replaced_other"))
         return c
     if not os.path.isfile(src):
         c["block"].append(M("rep.b.src_missing"))
@@ -2581,20 +2668,34 @@ def _check_entry(h):
     return c
 
 
+def _variants(g):
+    """History entries of one source path, the newest first -> those worth a row in the "Replace originals" window:
+    results of the same original as the newest entry (an older video at this path is not offered), the last entry of
+    each result file, only files that exist. If there are none, the newest entry alone (its row says why)."""
+    first, last = g[0], {}
+    if first.get("imported"):  # its paths are not even looked at, see _check_entry
+        return [first]
+    for h in g:
+        if h is first or (h.get("src_sig") and h["src_sig"] == first.get("src_sig") and not h.get("imported")):
+            last.setdefault(_norm(h["out"]), h)
+    return [h for h in last.values() if os.path.isfile(h["out"])] or [first]
+
+
 def replace_candidates():
-    """What can be replaced: from history (it survives "Remove finished" and restart); one original - one row."""
+    """What can be replaced: from history (it survives "Remove finished" and restart). One original - one row, or a
+    row for each of its variants that are still on the disk, next to each other."""
     with LOCK:
         items = [dict(h) for h in HISTORY["items"]]
-    out, seen = [], set()
+    out, groups = [], {}
     for h in reversed(items):
-        if not h.get("src") or not h.get("out") or _norm(h["src"]) in seen:
-            continue
-        seen.add(_norm(h["src"]))
+        if h.get("src") and h.get("out"):
+            groups.setdefault(_norm(h["src"]), []).append(h)
+    for h in (h for g in groups.values() for h in _variants(g)):
         try:
             c = _check_entry(h)
         except Exception as e:  # one entry must not break the whole window
             c = {"key": _hkey(h), "name": h.get("name") or "", "src": h.get("src"), "out": h.get("out"),
-                 "size": h.get("size") or 0, "out_size": h.get("out_size") or 0, "warn": [],
+                 "size": h.get("size") or 0, "out_size": h.get("out_size") or 0, "opts": opts_of(h), "warn": [],
                  "block": [M("rep.b.check_failed", detail=str(e)[:150])]}
         c["state"] = REPLACE["items"].get(c["key"])
         out.append(c)
@@ -2615,6 +2716,20 @@ def _set_hist(key, **kw):
         HISTORY["ver"] += 1
     save_history()
     return True
+
+
+def _mark_replaced(h, target):
+    """The rows of the list after the original of entry h was replaced with its result. Call it holding LOCK."""
+    for j in JOBS:
+        if _norm(j["path"]) != _norm(h["src"]) or j.get("replaced") or j["status"] == "running":
+            continue
+        if j["status"] in ("done", "skipped") and _norm(j["out_path"] or "") != _norm(h["out"]):
+            j["src_replaced"] = True  # another variant: it keeps its own result, but its original is gone
+        else:
+            # the row of this result; a row without a result (waiting, failed) has nothing to compress any more:
+            # its path now holds the compressed file or nothing
+            j.update(status="done", error="", replaced=True, out_path=str(target), out_size=h["out_sig"][0],
+                     opts=opts_of(h), pinned=None)
 
 
 def _replace_one(key, item):
@@ -2700,9 +2815,7 @@ def _replace_one(key, item):
     with LOCK:
         OUT_OWNERS.pop(_norm(out), None)
         OUT_OWNERS[_norm(target)] = _norm(str(src))
-        for j in JOBS:
-            if _norm(j["path"]) == _norm(str(src)):
-                j["replaced"], j["out_path"] = True, str(target)
+        _mark_replaced(h, target)
     if not binned:
         raise _ItemError(M("rep.err.not_in_bin"), after=True)
     item["state"] = "done"
@@ -2791,6 +2904,9 @@ def replace_run(keys):
     with LOCK:
         if REPLACE["running"]:
             raise UserError("rep.err.busy")
+        srcs = {_hkey(h): _norm(h["src"]) for h in HISTORY["items"] if _hkey(h) in keys}
+        if len(srcs) != len(set(srcs.values())):  # one original can be replaced with one variant only
+            raise UserError("rep.err.two_variants")
         REPLACE["running"] = True
         REPLACE["items"] = {k: {"state": "queued", "pct": 0, "err": None} for k in keys}
         REPLACE["ver"] += 1
@@ -2823,7 +2939,7 @@ def do_test(job, s):
     info = job["info"]
     tdir = out_dir_for(job, s) / "_tests"
     tdir.mkdir(parents=True, exist_ok=True)
-    stem = Path(out_path_for(job, s)).stem
+    stem = Path(out_path_for(job, s, test=True)).stem
     length = min(float(s.get("testlen") or 120), info["duration"] or 120)
     start = max(0.0, (info["duration"] - length) * 0.4) if info["duration"] > length else 0.0
     tag = "%s_%s_%s" % (s["preset"], s["quality"], s["speed"])
@@ -2910,7 +3026,7 @@ def do_test(job, s):
 
 _NUM = (int, float)
 IMPORT_FIELDS = {"t": _NUM, "src": str, "out": str, "name": str, "size": int, "out_size": int, "duration": _NUM,
-                 "src_codec": str, "vmaf": _NUM, "preset": str, "quality": str, "speed": str, "secs": _NUM,
+                 "src_codec": str, "vmaf": _NUM, "preset": str, "quality": str, "speed": str, "audio": str, "secs": _NUM,
                  "replaced": bool, "replaced_t": _NUM}
 
 
@@ -2974,7 +3090,7 @@ def add_history(entry):
 
 QUEUE_FILE = DATA_DIR / "queue.json"
 KEEP = ("id", "path", "name", "size", "status", "info", "error", "note", "out_path", "out_size", "test", "mode",
-        "part", "src_sig", "replaced")
+        "part", "src_sig", "replaced", "src_replaced", "opts", "pinned")
 
 
 def _queue_payload():
@@ -3011,6 +3127,25 @@ def queue_saver():
                 last = cur
 
 
+def _restore_result(job):
+    """A finished row of the previous session, checked against the history: with what it was compressed (the list
+    of 1.1.0 and older does not say), and whether a replace completed at this start took its original."""
+    with LOCK:
+        pairs, by_src = _hist_index()
+        src = _norm(job["path"])
+        if not job["opts"]:
+            h = next((h for h in reversed(pairs.get((src, _norm(job["out_path"])), ()))
+                      if h.get("out_size") == job["out_size"] and not h.get("imported")), None)
+            job["opts"] = opts_of(h) if h else None
+        rep = next((dict(h) for h in reversed(by_src.get(src, ())) if h.get("replaced") and h.get("src_sig")
+                    and h["src_sig"] == job["src_sig"]), None)
+    if rep and _sig_or_none(job["path"]) != job["src_sig"]:
+        if opts_of(rep) == job["opts"] and not os.path.exists(job["out_path"]):
+            job["replaced"], job["out_path"] = True, rep["out"]
+        else:
+            job["src_replaced"] = True
+
+
 def _restore_job(d):
     """One queue entry of the previous session -> a job (or None if the entry is corrupted)."""
     if not isinstance(d, dict):
@@ -3023,7 +3158,11 @@ def _restore_job(d):
            "error": d.get("error") or "", "note": d.get("note") or "", "pct": 0, "fps": 0, "speed": 0, "eta": None,
            "cur_size": 0, "elapsed": 0, "phase": "", "out_path": d.get("out_path") or "",
            "out_size": d.get("out_size") or 0, "test": d.get("test"), "settings": None, "mode": d.get("mode"),
-           "fin": None, "replaced": bool(d.get("replaced")), "src_sig": d.get("src_sig")}
+           "fin": None, "replaced": bool(d.get("replaced")), "src_replaced": bool(d.get("src_replaced")),
+           "src_sig": d.get("src_sig"), "opts": opts_of(d["opts"]) if isinstance(d.get("opts"), dict) else None,
+           "pinned": valid_opts(d.get("pinned"))}
+    if job["status"] in ("done", "skipped") and not job["replaced"]:
+        _restore_result(job)
     if d.get("status") == "running" and d.get("part"):  # the previous session broke off in the middle of compression
         _rm_part(d.get("part"))
     if job["status"] in ("running", "queued", "probing"):
@@ -3033,7 +3172,7 @@ def _restore_job(d):
     if not os.path.isfile(path):
         if job["status"] not in ("done", "skipped", "kept"):
             job["status"], job["error"] = "error", M("err.file_gone")
-    elif not job["replaced"]:
+    elif not job["replaced"] and not job["src_replaced"]:
         try:
             size = os.path.getsize(path)
         except OSError:
@@ -3046,12 +3185,13 @@ def _restore_job(d):
 
 
 def load_queue():
-    """Restore the list of the previous session. What was "running" or "queued" waits for "Compress all".
+    """Restore the list of the previous session. What was "running" or "queued" waits for "Compress all"; if its file
+    has other rows, it keeps the settings it was queued with (pin_rows).
     A corrupted entry is skipped - it must not prevent startup."""
     saved, _ = read_json(QUEUE_FILE, list)
     if saved is None:
         return 0
-    restored = []
+    restored, unfinished = [], []
     for d in saved:
         try:
             job = _restore_job(d)
@@ -3060,6 +3200,9 @@ def load_queue():
             job = None
         if job:
             restored.append(job)
+            if d.get("status") in ("running", "queued"):
+                unfinished.append(job)
+    pin_rows(unfinished, restored)
     with LOCK:
         for job in restored:
             job["id"] = _next_id[0]
@@ -3087,12 +3230,100 @@ def load_queue():
 _QUEUE_NO = [0]
 
 
+def pin_rows(unfinished, rows):
+    """"Stop" and a restart take rows out of the queue. If the file has other rows, the person is comparing variants:
+    such a row remembers in "pinned" the mode, quality, speed and audio it was queued with and starts with them later.
+    The only row of a file remembers nothing: "wrong mode - Stop - another mode - Compress all" uses the new mode."""
+    count = {}
+    for j in rows:
+        k = _norm(j["path"])
+        count[k] = count.get(k, 0) + 1
+    for j in unfinished:
+        if not j["pinned"] and count[_norm(j["path"])] > 1:
+            j["pinned"] = valid_opts(j["opts"])
+
+
+def settings_for(job):
+    """The current settings, with the row's own mode, quality, speed and audio if it remembers them."""
+    return dict(SETTINGS, **(job["pinned"] or {}))
+
+
 def enqueue(job, mode):
-    """Put a job into the queue with the current settings, behind everything already queued. Call it holding LOCK."""
+    """Put a job into the queue with its settings (settings_for), behind everything already queued.
+    Call it holding LOCK."""
     _QUEUE_NO[0] += 1
-    job.update(status="queued", mode=mode, settings=dict(SETTINGS), error="", note="", pct=0, queue_no=_QUEUE_NO[0])
+    s = settings_for(job)
+    job.update(status="queued", mode=mode, settings=s, error="", note="", pct=0, queue_no=_QUEUE_NO[0], opts=opts_of(s))
     if mode == "test":
         job["test"] = None
+
+
+def start_row(job, mode):
+    """Queue a waiting row if its settings allow it. Call it holding LOCK. Returns "queued"; "same" - this file is
+    already queued with the same settings; "off" - the selected mode does not work on this computer; "bad" - the mode the
+    row remembers does not (the video card was changed): the row gets the error, the other rows are not affected."""
+    s = settings_for(job)
+    if not mode_ok(s["preset"]):
+        if not job["pinned"]:
+            return "off"
+        job.update(status="error", mode=mode, error=M("api.own_mode_unavailable"), note="")
+        return "bad"
+    if mode == "full" and same_queued(job["path"], s):
+        return "same"
+    enqueue(job, mode)
+    return "queued"
+
+
+def same_queued(path, s):
+    """Whether this file is already queued or being compressed with settings s. Call it holding LOCK."""
+    o = opts_of(s)
+    return any(j["status"] in ("queued", "running") and j["mode"] == "full" and j["opts"] == o
+               and _norm(j["path"]) == _norm(path) for j in JOBS)
+
+
+def mode_ok(preset):
+    return bool(CAPS["presets"].get(preset, {}).get("ok"))
+
+
+def check_can_start():
+    """Compression can be started at all: FFmpeg is there and the modes have been checked."""
+    if not FFMPEG or not FFPROBE:
+        raise UserError("err.no_ffmpeg")
+    if not CAPS["checked"]:
+        raise UserError("api.checking")
+
+
+def start_again(jid):
+    """The file of a queued, running or finished row once more, with the current settings: a new row under the rows of
+    this file, the old ones stay as they are. Refused if nothing new would come out of it. Returns the new row's id."""
+    check_can_start()
+    if not mode_ok(SETTINGS["preset"]):
+        raise UserError("api.mode_unavailable")
+    with LOCK:
+        j = next((x for x in JOBS if x["id"] == jid), None)
+        if not j or j["status"] not in ("queued", "running", "done", "skipped") or j.get("replaced") \
+                or j.get("src_replaced"):
+            raise UserError("api.cant_start")
+        path, info, size, sig, s = j["path"], j["info"], j["size"], j.get("src_sig"), dict(SETTINGS)
+    now = _sig_or_none(path)
+    if now is None:
+        raise UserError("api.open_missing", path=path)
+    if not info or now[0] != size or (sig and now != sig):  # the file has changed since: read it again
+        try:
+            info = probe_cached(path, measure=True)
+        except Exception as e:
+            raise UserError("api.unreadable", detail=err_msg(e))
+    if s.get("skip") and any(opts_of(h) == opts_of(s) for _, h in own_results(path, out_dir_for(j, s))):
+        raise UserError("api.same_settings")
+    with LOCK:
+        if same_queued(path, SETTINGS):  # also a double click
+            raise UserError("api.same_settings")
+        job = _new_job(path, now[0], dict(info))
+        last = max((i for i, x in enumerate(JOBS) if _norm(x["path"]) == _norm(path)), default=len(JOBS) - 1)
+        JOBS.insert(last + 1, job)
+        enqueue(job, "full")
+    WAKE.set()
+    return job["id"]
 
 
 def worker():
@@ -3128,6 +3359,8 @@ def worker():
                                                         else "%s: %s" % (type(e).__name__, e))
         with LOCK:
             job["phase"] = ""
+            if job["status"] in ("done", "skipped", "kept"):  # this variant is finished, nothing to remember
+                job["pinned"] = None
             if job["status"] == "running":  # just in case: do not leave "running forever"
                 job["status"] = "error"
                 job["error"] = job["error"] or M("err.no_result")
@@ -3374,25 +3607,21 @@ class H(BaseHTTPRequestHandler):
             return None
         if path == "/api/start":
             mode = "test" if b.get("mode") == "test" else "full"
-            if not FFMPEG or not FFPROBE:
-                raise UserError("err.no_ffmpeg")
-            if not CAPS["checked"]:
-                raise UserError("api.checking")
-            pr = SETTINGS["preset"]
-            if not CAPS["presets"].get(pr, {}).get("ok"):
-                raise UserError("api.mode_unavailable")
-            n = 0
+            check_can_start()
+            n = {"queued": 0, "same": 0, "off": 0, "bad": 0}  # "same" and "off" rows keep waiting
             with LOCK:
                 for j in JOBS:
                     if j["info"] and j["status"] in ("ready", "tested", "cancelled", "error"):
-                        enqueue(j, mode)
-                        n += 1
+                        n[start_row(j, mode)] += 1
+                if not (n["queued"] or n["same"] or n["bad"]) and not mode_ok(SETTINGS["preset"]):
+                    raise UserError("api.mode_unavailable")
             WAKE.set()
-            return {"queued": n}
+            return {k: v for k, v in n.items() if v or k == "queued"}
         if path == "/api/cancel":
             with LOCK:
                 if any(j["status"] == "running" for j in JOBS):
                     CUR["cancel"] = True
+                pin_rows([j for j in JOBS if j["status"] in ("running", "queued")], JOBS)
                 for j in JOBS:
                     if j["status"] == "queued":
                         j["status"] = "ready"
@@ -3425,21 +3654,22 @@ class H(BaseHTTPRequestHandler):
             return None
         if path in ("/api/retry", "/api/start_one"):  # one file: repeat what it was doing / compress it
             one = path == "/api/start_one"
-            if not FFMPEG or not FFPROBE:
-                raise UserError("err.no_ffmpeg")
-            if not CAPS["checked"]:
-                raise UserError("api.checking")
-            if not CAPS["presets"].get(SETTINGS["preset"], {}).get("ok"):
-                raise UserError("api.mode_unavailable")
+            check_can_start()
             with LOCK:
                 j = next((x for x in JOBS if x["id"] == b.get("id")), None)
                 if not j or j["status"] not in ("error", "cancelled", "ready", "tested", "kept"):
                     raise UserError("api.cant_start" if one else "api.cant_retry")
                 if not j["info"]:
                     raise UserError("api.unreadable", detail=j["error"] or M("api.no_info"))
-                enqueue(j, "test" if j["mode"] == "test" and not one else "full")
+                mode = "test" if j["mode"] == "test" and not one else "full"
+                r = start_row(j, mode)
+                if r != "queued":
+                    raise UserError({"same": "api.same_settings", "off": "api.mode_unavailable",
+                                     "bad": "api.own_mode_unavailable"}[r])
             WAKE.set()
             return None
+        if path == "/api/start_again":  # the same file with other settings, as a new row
+            return {"id": start_again(b.get("id"))}
         if path == "/api/remove":
             with LOCK:
                 JOBS[:] = [j for j in JOBS if not (j["id"] == b.get("id") and j["status"] != "running")]
@@ -3509,7 +3739,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/replace_list":
             return {"items": replace_candidates(), "running": REPLACE["running"]}
         if path == "/api/replace":
-            keys = [k for k in (b.get("keys") or []) if isinstance(k, str)]
+            keys = list(dict.fromkeys(k for k in (b.get("keys") or []) if isinstance(k, str)))
             if not keys:
                 raise UserError("rep.err.none")
             if any(_hist_find(k) is None for k in keys):
@@ -3601,7 +3831,7 @@ input[type=text]{width:100%;background:#0f1115;border:1px solid var(--line);colo
 .big{font-size:16px;padding:12px 20px}
 .job{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
 .jh{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
-.jn{font-weight:600;overflow-wrap:anywhere}.meta{color:var(--mut);font-size:12px;margin-top:2px}
+.jn{font-weight:600;overflow-wrap:anywhere}.meta.opts{color:var(--fg)}.meta{color:var(--mut);font-size:12px;margin-top:2px}
 .bar{height:8px;background:#0f1115;border-radius:99px;overflow:hidden;margin:10px 0 6px;border:1px solid var(--line)}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2));width:0;transition:width .6s}
 .bar.busy i{background:repeating-linear-gradient(45deg,var(--acc) 0 12px,var(--acc2) 12px 24px);background-size:34px 34px;animation:stripes 1s linear infinite}
@@ -3809,7 +4039,9 @@ async function openReplace(pre,preOut){repSel.clear();repPre=null;repLoading=tru
   if(c){repPre=c.key;if(!c.block.length&&!c.warn.length)repSel.add(c.key)}}
  renderReplace();if(repPre){const el=document.querySelector(`#repList [data-k="${CSS.escape(repPre)}"]`);if(el)el.closest(".rrow").scrollIntoView({block:"center"})}}
 function closeReplace(){$("replace").classList.remove("on")}
-function repPick(m){repSel.clear();if(m==="safe")for(const c of repList)if(!c.block.length&&!c.warn.length&&!repDone(c))repSel.add(c.key);renderReplace()}
+// several variants of one original: only one of them can take its place, and which one is up to the person
+const repVars=c=>repList.filter(x=>pk(x.src)===pk(c.src)&&!x.block.length&&!repDone(x));
+function repPick(m){repSel.clear();if(m==="safe")for(const c of repList)if(!c.block.length&&!c.warn.length&&!repDone(c)&&repVars(c).length===1)repSel.add(c.key);renderReplace()}
 const repState=c=>((S&&S.replace&&S.replace.items)||{})[c.key];
 const repDone=c=>{const s=repState(c);return s&&s.state==="done"};
 function renderReplace(){if(!$("replace").classList.contains("on"))return;
@@ -3821,11 +4053,11 @@ function renderReplace(){if(!$("replace").classList.contains("on"))return;
   const d=c.size?Math.round((1-c.out_size/c.size)*100):0;
   let status="";if(st){status=st.state==="verify"?tr("rep.s.verify",{pct:nf(st.pct,0)}):st.state==="replace"?tr("rep.s.replace"):st.state==="done"?tr("rep.s.done"):st.state==="error"?tr("rep.s.error",{err:msg(st.err)}):st.state==="warn"?tr("rep.s.warn",{err:msg(st.err)}):tr("rep.s.queued");
    status=`<div class="${st.state==="error"?"blk":st.state==="done"?"ok":st.state==="warn"?"wrn":"meta"}">${esc(status)}</div>`}
-  const checked=repSel.has(c.key)&&(!off||(running&&st));
+  const checked=repSel.has(c.key)&&(!off||(running&&st));const nv=off?1:repVars(c).length,ol=optsLabel(c.opts);
   return `<div class="rrow ${off?"off":""} ${c.key===repPre?"pre":""}"><input type="checkbox" data-k="${esc(c.key)}" ${checked?"checked":""} ${off?"disabled":""}>
    <div><div class="sname">${esc(c.name)}</div><div class="meta">${esc(c.src.replace(/[\\/][^\\/]*$/,""))}</div>
-   <div class="meta">→ ${esc(c.out||"")}</div>
-   ${fin?"":c.warn.map(w=>`<span class="tag y">⚠ ${esc(msg(w))}</span>`).join("")}${st&&st.state==="done"?"":c.block.map(b=>b.k==="rep.b.replaced"?`<div class="ok">✓ ${esc(msg(b))}</div>`:`<div class="blk">${esc(msg(b))}</div>`).join("")}${status}</div>
+   <div class="meta">→ ${esc(c.out||"")}</div>${ol?`<div class="meta opts">${esc(ol)}</div>`:""}
+   ${nv>1?`<span class="tag m">${esc(tr("rep.variants",{n:String(nv)}))}</span>`:""}${fin?"":c.warn.map(w=>`<span class="tag y">⚠ ${esc(msg(w))}</span>`).join("")}${st&&st.state==="done"?"":c.block.map(b=>b.k==="rep.b.replaced"?`<div class="ok">✓ ${esc(msg(b))}</div>`:`<div class="blk">${esc(msg(b))}</div>`).join("")}${status}</div>
    <div class="num"><b>${gb(c.size)} → ${gb(c.out_size)}</b><div class="meta">${c.out_size<c.size?"−"+d+"%":""}</div></div></div>`}).join(""));
  const sel=repList.filter(c=>repSel.has(c.key)&&!c.block.length&&!repDone(c));
  $("repSum").textContent=running?tr("rep.running"):tr("rep.summary",{n:sel.length,size:gb(sel.reduce((a,c)=>a+c.size-c.out_size,0))});
@@ -3834,7 +4066,7 @@ async function doReplace(){const sel=repList.filter(c=>repSel.has(c.key)&&!c.blo
  const warned=sel.filter(c=>c.warn.length);
  // confirmation is always required: no file is replaced without a separate "yes"
  const lim=(a,f)=>a.slice(0,12).map(f).join("\n")+(a.length>12?"\n"+tr("rep.confirm_more",{n:a.length-12}):"");
- let q=tr("rep.confirm",{n:sel.length,list:lim(sel,c=>"• "+c.name)});
+ let q=tr("rep.confirm",{n:sel.length,list:lim(sel,c=>"• "+c.name+(repVars(c).length>1?" ("+optsLabel(c.opts)+")":""))});
  if(warned.length)q+="\n\n"+tr("rep.confirm_warn",{list:lim(warned,c=>"• "+c.name+" — "+c.warn.map(msg).join("; "))});
  if(!confirm(q))return;
  const g=$("repGo");g.disabled=true;
@@ -3857,7 +4089,8 @@ function renderUpd(){const u=S.update||{};let h="";
   h=`<div class="updbox"><b>${esc(tr("upd.available",{v:u.latest}))}</b><div class="row" style="align-items:center">${act}</div></div>`}
  setHTML($("upd"),h)}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){donate(false);report(false);closeReplace();shareClose()}});
-$("repList").addEventListener("change",e=>{const k=e.target.dataset&&e.target.dataset.k;if(k==null)return;e.target.checked?repSel.add(k):repSel.delete(k);renderReplace()});
+$("repList").addEventListener("change",e=>{const k=e.target.dataset&&e.target.dataset.k;if(k==null)return;if(e.target.checked){const c=repList.find(x=>x.key===k);for(const x of repList)if(c&&pk(x.src)===pk(c.src))repSel.delete(x.key);repSel.add(k)}else repSel.delete(k);
+ renderReplace()});
 $("lng").addEventListener("change",e=>setLang(e.target.value));
 // "Share result" of a Test: show exactly what goes into the GitHub form, open it only on request
 let shareId=null;
@@ -3874,6 +4107,9 @@ const pctS=d=>(d<0?"+":"−")+nf(Math.abs(d),0); // -37 (smaller) / +5 (bigger)
 const testLabel=tl=>{tl=tl||120;return tl<60?tr("btn.test_sec",{n:String(Math.round(tl))}):tr("btn.test_min",{n:nfm(Math.round(tl/6)/10,1)})};
 const isExp=k=>!!(S&&S.unverified&&S.unverified.includes(k)); // mode not yet tested on real hardware (UNVERIFIED)
 const presetTitle=k=>I18N.ru["preset."+k+".title"]!=null?tr("preset."+k+".title"):k;
+// what a result is compressed with: mode · quality, and speed and audio if they are not the usual ones (like in the file name)
+const optsLabel=o=>!o||!o.preset?"":[presetTitle(o.preset),I18N.ru["quality.name."+o.quality]!=null?tr("quality.name."+o.quality):"",
+ (o.speed==="slow"||o.speed==="fast")&&o.preset!=="vt_hevc"?tr("speed."+o.speed).toLocaleLowerCase(LOC()):"",{aac:"AAC",dolby:"Dolby"}[o.audio]||""].filter(Boolean).join(" · ");
 let pending=0,sver=0;
 async function setS(k,v){S.settings[k]=v;sver++;pending++;renderSettings();try{await api("/api/settings",{[k]:v})}finally{pending--}}
 async function pick(kind){toast(S.window?tr("pick.opening"):tr("pick.opening_browser"));wantNew=true;const r=await api("/api/pick",{kind});await refresh();addDone(r)}
@@ -3881,23 +4117,26 @@ async function addManual(){const el=$("manual");if(!el.value.trim())return;const
  const paths=[...v.matchAll(/"([^"]+)"|([^"\r\n]+)/g)].map(m=>(m[1]||m[2]).trim()).filter(Boolean); // "Copy as path" from Explorer: "a" "b"
  const r=await api("/api/add",{paths});await refresh();addDone(r)}
 $("manual").addEventListener("keydown",e=>{if(e.key==="Enter")addManual()});
-async function start(mode){const r=await api("/api/start",{mode});if(r.queued===0)toast(S.jobs.some(j=>j.status==="probing")?tr("start.probing"):tr("start.nothing"));refresh()}
+async function start(mode){const r=await api("/api/start",{mode});if(r.off)toast(tr("api.mode_unavailable"));else if(r.queued===0)toast(r.bad?tr("api.own_mode_unavailable"):r.same?tr("api.same_settings"):S.jobs.some(j=>j.status==="probing")?tr("start.probing"):tr("start.nothing"));refresh()}
 async function cancel(){const j=S&&S.jobs.find(x=>x.status==="running");if(j&&j.mode!=="test"&&j.pct>2&&!confirm(tr("stop.confirm",{name:j.name,pct:nf(j.pct,0)})))return;await api("/api/cancel");refresh()}
 // ---------------- history
 let histVer=-1,histOpen=false;
 async function toggleHist(show){const c=$("histCard");histOpen=show==null?c.style.display==="none":show;c.style.display=histOpen?"block":"none";if(histOpen){histVer=-1;await loadHist();c.scrollIntoView({behavior:"smooth",block:"start"})}}
 const fdate=t=>new Date(t*1000).toLocaleString(LOC(),{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
 async function loadHist(){const r=await api("/api/history");if(!r.items)return;histVer=r.ver;const it=r.items;
- const tot=it.reduce((a,x)=>a+x.size,0),out=it.reduce((a,x)=>a+x.out_size,0);
- setHTML($("histSum"),it.length?unB(esc(tr("hist.sum",{n:B(String(it.length)),before:gb(tot),after:gb(out),saved:B(gb(tot-out),"color:var(--acc2)"),pct:pctS(tot?(1-out/tot)*100:0)}))):esc(tr("hist.empty")));
+ // several results of one file count once: the one that replaced the original, otherwise the newest
+ const one=new Map();for(const x of it){const k=pk(x.src)+"|"+x.size;if(!one.has(k)||x.replaced&&!one.get(k).replaced)one.set(k,x)}
+ const files=[...one.values()],tot=files.reduce((a,x)=>a+x.size,0),out=files.reduce((a,x)=>a+x.out_size,0);
+ setHTML($("histSum"),it.length?unB(esc(tr("hist.sum",{n:B(String(files.length)),before:gb(tot),after:gb(out),saved:B(gb(tot-out),"color:var(--acc2)"),pct:pctS(tot?(1-out/tot)*100:0)}))):esc(tr("hist.empty")));
  $("histList").style.display=it.length?"block":"none";
  setHTML($("histList"),it.map(x=>{const pr=S&&S.presets.includes(x.preset);const d=x.size?(1-x.out_size/x.size)*100:0;
-  return `<div class="hrow"><div class="meta">${esc(fdate(x.t))}</div><div><div class="sname">${esc(x.name)}</div><div class="meta">${esc(x.src.replace(/[\\/][^\\/]*$/,""))}</div></div>
+  return `<div class="hrow"><div class="meta">${esc(fdate(x.t))}</div><div><div class="sname">${esc(x.name)}</div><div class="meta">${esc(x.src.replace(/[\\/][^\\/]*$/,""))}</div><div class="meta opts">${esc(pr?optsLabel(x):(x.preset||tr("hist.unknown_mode")))}</div></div>
   <div class="num"><b>${gb(x.size)} → ${gb(x.out_size)}</b><div class="meta">${pctS(d)}%${x.duration?" · "+dur(x.duration):""}</div></div>
-  <div class="meta">${esc(pr?presetTitle(x.preset):(x.preset||tr("hist.unknown_mode")))}${x.secs?`<br>${esc(tr("hist.took",{t:tm(x.secs)}))}`:""}</div>
+  <div class="meta">${x.secs?esc(tr("hist.took",{t:tm(x.secs)})):""}</div>
   <div class="row" style="flex-wrap:nowrap"><button class="btn sm" title="${esc(tr("btn.open_out_title"))}" onclick="api('/api/open',{hist:${x.idx}})">${esc(tr("btn.open_out"))}</button>${x.replaced?`<span class="meta" style="text-align:center">${esc(tr("hist.in_bin"))}</span>`:`<button class="btn sm" title="${esc(tr("btn.open_src_title"))}" onclick="api('/api/open',{hist:${x.idx},which:'src'})">${esc(tr("btn.open_src"))}</button>`}</div></div>`}).join(""))}
 async function retryJob(id){await api("/api/retry",{id});refresh()}
 async function startOne(id,b){b.disabled=true;await api("/api/start_one",{id});await refresh();b.disabled=false} // disabled: a double click is one start
+async function startAgain(id,b){b.disabled=true;wantNew=true;const r=await api("/api/start_again",{id});if(r.id==null)wantNew=false;await refresh();b.disabled=false}
 async function removeJob(id){await api("/api/remove",{id});refresh()}
 let builtSettings=false;
 function renderSettings(){
@@ -3922,7 +4161,7 @@ function jobStatic(j){
  let body="";
  if(j.replaced){body=`<div class="res ok">${esc(tr("job.replaced"))} <button class="btn sm" onclick="api('/api/open',{id:${j.id}})">${esc(tr("btn.open_out"))}</button></div>`}else
  if(j.status==="done"||j.status==="skipped"){const d=(1-j.out_size/j.size)*100;const bigger=d<0;
-  body=`<div class="res">${j.status==="skipped"?esc(tr("job.skipped_prefix")):""}<b>${gb(j.size)} → ${gb(j.out_size)}</b> (${pctS(d)}%) <button class="btn sm" title="${esc(tr("btn.open_out_title"))}" onclick="api('/api/open',{id:${j.id}})">${esc(tr("btn.open_out"))}</button> <button class="btn sm" title="${esc(tr("btn.open_src_title"))}" onclick="api('/api/open',{id:${j.id},which:'src'})">${esc(tr("btn.open_src"))}</button>${!bigger&&j.status==="done"?` <button class="btn sm" title="${esc(tr("rep.btn_one_title"))}" onclick="openReplace(${esc(JSON.stringify(j.path))},${esc(JSON.stringify(j.out_path))})">${esc(tr("rep.btn_one"))}</button>`:""}${bigger?`<div class="note">${esc(tr("job.bigger"))}</div>`:""}</div>`}
+  body=`<div class="res">${j.status==="skipped"?esc(tr("job.skipped_prefix")):""}<b>${gb(j.size)} → ${gb(j.out_size)}</b> (${pctS(d)}%) <button class="btn sm" title="${esc(tr("btn.open_out_title"))}" onclick="api('/api/open',{id:${j.id}})">${esc(tr("btn.open_out"))}</button>${j.src_replaced?`<div class="note">${esc(tr("job.src_replaced"))}</div>`:` <button class="btn sm" title="${esc(tr("btn.open_src_title"))}" onclick="api('/api/open',{id:${j.id},which:'src'})">${esc(tr("btn.open_src"))}</button>`}${!bigger&&j.status==="done"&&!j.src_replaced?` <button class="btn sm" title="${esc(tr("rep.btn_one_title"))}" onclick="openReplace(${esc(JSON.stringify(j.path))},${esc(JSON.stringify(j.out_path))})">${esc(tr("rep.btn_one"))}</button>`:""}${bigger?`<div class="note">${esc(tr("job.bigger"))}</div>`:""}</div>`}
  if(j.test){const x=j.test;const tb=x.ratio>=1;const label=x.preset?`${presetTitle(x.preset)} · ${tr("quality.name."+x.quality)}`:(x.label||"");
   body+=`<div class="res">${esc(tr("test.head",{label:"\u0001"}))
    .replace("\u0001",`<i>${esc(label)}</i>`)}<br>${esc(tr("test.clip",{a:gb(x.ref_size),b:gb(x.test_size),pct:pctS((1-x.ratio)*100)}))} ${x.est_size!=null?`<b>${esc(tr("test.forecast",{size:gb(x.est_size)}))}</b>${esc(tr("test.time",{t:tm(x.est_time)}))}`:`<b>${esc(tr("test.forecast_unknown"))}</b>`}
@@ -3932,12 +4171,17 @@ function jobStatic(j){
  const note=msg(j.note),err=msg(j.error);
  if(note)body+=`<div class="note">${esc(note)}</div>`;
  if(err)body+=`<div class="err">${esc(err)}</div>`;
+ // a stopped variant remembers its settings; any other waiting row takes the current ones, so its old mode is not shown
+ const own=["ready","tested","cancelled","error","probing"].includes(j.status)&&j.pinned;
  const rt=(j.status==="error"||j.status==="cancelled"||j.status==="kept")&&j.info?`<button class="btn sm pri" title="${esc(tr("job.retry_title"))}" onclick="retryJob(${j.id})">${esc(tr("job.retry"))}</button>`:"";
  // "Compress all" for one file. "Retry" repeats the same thing, so after a failed or stopped Test the row gets both
- const one=j.info&&(j.status==="ready"||j.status==="tested"||(j.status==="error"||j.status==="cancelled")&&j.mode==="test")?`<button class="btn sm one" title="${esc(tr("job.go_title"))}" onclick="startOne(${j.id},this)">${esc(tr("job.go"))}</button>`:"";
- const rm=j.status!=="running"?one+rt+`<button class="btn sm" title="${esc(tr("job.remove_title"))}" onclick="removeJob(${j.id})">✕</button>`:"";
+ const one=j.info&&(j.status==="ready"||j.status==="tested"||(j.status==="error"||j.status==="cancelled")&&j.mode==="test")?`<button class="btn sm one" title="${esc(tr(own?"job.go_own_title":"job.go_title"))}" onclick="startOne(${j.id},this)">${esc(tr("job.go"))}</button>`:"";
+ // the same file once more with the settings chosen now: a new row, this one stays
+ const again=["queued","running","done","skipped"].includes(j.status)&&!j.replaced&&!j.src_replaced?`<button class="btn sm" title="${esc(tr("job.again_title"))}" onclick="startAgain(${j.id},this)">${esc(tr("job.again"))}</button>`:"";
+ const opts=["queued","running","done","skipped","kept"].includes(j.status)?optsLabel(j.opts):own?tr("job.own",{opts:optsLabel(own)}):"";
+ const rm=again+(j.status!=="running"?one+rt+`<button class="btn sm" title="${esc(tr("job.remove_title"))}" onclick="removeJob(${j.id})">✕</button>`:"");
  const st=I18N.ru["status."+j.status]!=null?tr("status."+j.status):j.status;
- return `<div class="jh"><div><div class="jn">${esc(j.name)}</div><div class="meta">${meta}</div></div><div class="row" style="align-items:center"><span class="st ${esc(j.status)}">${esc(st)}</span>${rm}</div></div>${body}`;
+ return `<div class="jh"><div><div class="jn">${esc(j.name)}</div><div class="meta">${meta}</div>${opts?`<div class="meta opts"${own?` title="${esc(tr("job.own_title"))}"`:""}>${esc(opts)}</div>`:""}</div><div class="row" style="align-items:center;justify-content:flex-end"><span class="st ${esc(j.status)}">${esc(st)}</span>${rm}</div></div>${body}`;
 }
 function renderJobs(){
  const el=$("jobs");
